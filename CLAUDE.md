@@ -21,6 +21,9 @@ The repo root IS the extension folder: pyRevit clones it into
 - Pipes are MEP Fabrication Pipework (`FabricationPart`). Valves are mostly fabrication parts, sometimes .rfa families. Detect both.
 - The fab config is on a read-only company drive. Fix problems in code, not content.
 - `eM_Service Type` values: Joint, Coupling (Victaulic grooved), Pipework (pipes AND adapters/nipples), Valve.
+  It is EMPTY on parts a script just placed, so fall back to `config.GetServiceTypeName(part.ServiceType)`.
+- Place parts by size with `FabricationPart.Create(doc, button, d, d, level)`. The condition overload uses the
+  condition's default size, which may not match the pipe.
 - When swapping valves, copy ONLY parameters whose names start with "PMI".
 - Connect like Evolve Connect Elements: move the fixed chain while still attached, then connect. Ids change after connects, so re-find parts by walking connectors.
 - Not automatable: Edit Part dialog, the active palette service, calling Evolve tools.
@@ -29,6 +32,10 @@ The repo root IS the extension folder: pyRevit clones it into
 - `CI Tools.tab/<Panel>.panel/<Button>.pushbutton/script.py` (+ `bundle.yaml`, `icon.png` 96x96).
 - `checks/`: cloud checks. `PyCheck` (C#) compiles scripts with IronPython 2.7.12 and dumps Revit API names
   from the Nice3point reference packages. `check_api.py` checks every `DB.X.Y` against each Revit version.
+- `checks/sim/`: a small fab simulator (fake pyrevit + Revit API) that runs the Swap Valve Test button end to end.
+  It is NOT Revit: it catches script errors and logic slips. Real results come from Chris running the button.
+- `CI Tools.tab/Tests.panel/Swap Valve Test`: builds pipe-valve-pipe runs, drives the real Swap Valve script
+  through its `__ci_test__` hooks, checks results, rolls everything back, writes a report.
 - Run everything: `checks/run_all.sh` (needs .NET 8 and Python 3). CI runs the same on every push and PR.
 
 ## Git

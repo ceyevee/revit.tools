@@ -13,7 +13,7 @@ from pyrevit import revit, DB, forms, script
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Swap Valve"
-BUILD = "build 19 (removed unused alignment path; same behavior as 18)"
+BUILD = "build 20 (valve placed at the pipe size; PMI values copied; joints found by native service type; test hooks)"
 JOINT_PARAM = "eM_Service Type"   # parameter that marks an element as a joint
 # What to do with a part of each eM_Service Type that sits between the valve and the pipe/fitting:
 #   "delete"       - auto-generated joint: deleted on both sides (Revit re-adds it when connecting)
@@ -39,6 +39,25 @@ uidoc = revit.uidoc
 doc = revit.doc
 output = script.get_output()
 
+# The "Swap Valve Test" button runs this script with __ci_test__ set, to answer the prompts itself.
+# In normal use it is None and every prompt shows as usual.
+_T = globals().get("__ci_test__")
+
+
+def ui_alert(msg, exitscript=False):
+    if _T is not None:
+        _T.setdefault("alerts", []).append(msg)
+        if exitscript:
+            raise SystemExit(msg)
+        return
+    forms.alert(msg, title=TITLE, exitscript=exitscript)
+
+
+def ui_select(items, **kwargs):
+    if _T is not None:
+        return _T["select"](items)
+    return forms.SelectFromList.show(items, **kwargs)
+
 
 def id_value(eid):
     """ElementId -> int, works on Revit 2023 (IntegerValue) and 2024+ (Value)."""
@@ -49,17 +68,9 @@ def id_value(eid):
 
 
 def is_joint(element):
-    """True if the element's JOINT_PARAM is one of JOINT_VALUES (case-insensitive)."""
-    try:
-        p = element.LookupParameter(JOINT_PARAM)
-        if p is None or not p.HasValue:
-            return False
-        val = p.AsString()
-        if val is None:
-            val = p.AsValueString()
-        return val is not None and val.strip().lower() in [v.lower() for v in JOINT_VALUES]
-    except Exception:
-        return False
+    """True if the element's service type (see service_type) is one of JOINT_VALUES."""
+    val = service_type(element)
+    return val is not None and val.strip().lower() in [v.lower() for v in JOINT_VALUES]
 
 
 def get_connectors(element):
@@ -367,13 +378,28 @@ def log_part(label, part):
         stretch_log.append("{}: couldn't describe part ({})".format(label, ex))
 
 
+_fab_config = []
+
+
 def service_type(part):
+    """The part's eM_Service Type. That parameter is empty on parts placed by a tool until
+    Revit fills it in, so fall back to the part's own service type from the fab config
+    (the same names: Pipework, Valve, Joint, Coupling...)."""
+    v = None
     try:
         p = part.LookupParameter(JOINT_PARAM)
-        if p is None or not p.HasValue:
-            return None
-        v = p.AsString()
-        return v if v is not None else p.AsValueString()
+        if p is not None and p.HasValue:
+            v = p.AsString()
+            if v is None:
+                v = p.AsValueString()
+    except Exception:
+        v = None
+    if v is not None and v.strip() != "":
+        return v
+    try:
+        if not _fab_config:
+            _fab_config.append(DB.FabricationConfiguration.GetFabricationConfiguration(doc))
+        return _fab_config[0].GetServiceTypeName(part.ServiceType)
     except Exception:
         return None
 
@@ -707,13 +733,13 @@ def connect_other(nb, nconn, vfree):
 # ---- 1. The old valve -------------------------------------------------------
 sel_ids = list(uidoc.Selection.GetElementIds())
 if len(sel_ids) != 1:
-    forms.alert("Select ONE valve (the one you're replacing) first.", title=TITLE, exitscript=True)
+    ui_alert("Select ONE valve (the one you're replacing) first.", exitscript=True)
 
 old = doc.GetElement(sel_ids[0])
 old_conns = get_connectors(old)
 if len(old_conns) != 2:
-    forms.alert("The selected element has {} connectors. This tool needs a two-ended "
-                "valve.".format(len(old_conns)), title=TITLE, exitscript=True)
+    ui_alert("The selected element has {} connectors. This tool needs a two-ended "
+             "valve.".format(len(old_conns)), exitscript=True)
 
 sides = []   # (label, neighbor, neighbor_conn, joints)
 for i, vc in enumerate(old_conns):
@@ -727,8 +753,8 @@ for i, vc in enumerate(old_conns):
     sides.append((label, neighbor, nconn, joints, vc))
 
 if not sides:
-    forms.alert("The valve has nothing connected on either side, so there is nothing to "
-                "attach the new valve to.", title=TITLE, exitscript=True)
+    ui_alert("The valve has nothing connected on either side, so there is nothing to "
+             "attach the new valve to.", exitscript=True)
 
 # ---- 2. Which side to attach to ---------------------------------------------
 class SideFilter(ISelectionFilter):
@@ -762,6 +788,8 @@ def side_for_click(element, point):
 
 if len(sides) == 1:
     chosen = sides[0]
+elif _T is not None:
+    chosen = sides[_T.get("side", 0)]
 else:
     allowed = set([id_value(old.Id)])
     for s in sides:
@@ -811,7 +839,7 @@ target_dia = diameter(nconn)
 # ---- 3. Which new valve (any loaded service) --------------------------------
 config = DB.FabricationConfiguration.GetFabricationConfiguration(doc)
 if config is None:
-    forms.alert("No fabrication configuration is loaded in this model.", title=TITLE, exitscript=True)
+    ui_alert("No fabrication configuration is loaded in this model.", exitscript=True)
 
 grouped_all = {}      # service name -> [labels]
 grouped_valves = {}   # same, but only valves
@@ -842,7 +870,7 @@ for service in config.GetAllLoadedServices():
                 grouped_valves.setdefault(sname, []).append(label)
 
 if not lookup:
-    forms.alert("No fabrication service buttons are loaded.", title=TITLE, exitscript=True)
+    ui_alert("No fabrication service buttons are loaded.", exitscript=True)
 
 for d in (grouped_all, grouped_valves):
     for k in d:
@@ -863,8 +891,9 @@ except Exception:
     default_service = None
 if default_service is None:
     try:
-        forms.toast("Couldn't read the selected valve's service - showing all services.",
-                    title=TITLE)
+        if _T is None:
+            forms.toast("Couldn't read the selected valve's service - showing all services.",
+                        title=TITLE)
     except Exception:
         pass
 
@@ -876,7 +905,7 @@ while picked_label is None:
         items = [OTHER]
         if grouped is not grouped_all:
             items.append(SHOW_ALL)
-        picked_label = forms.SelectFromList.show(
+        picked_label = ui_select(
             items + grouped[default_service],
             title="Swap Valve - {}".format(default_service),
             button_name="Place", multiselect=False, width=LIST_WIDTH, height=LIST_HEIGHT)
@@ -891,7 +920,7 @@ while picked_label is None:
             default_service = None
             continue
     else:
-        picked_label = forms.SelectFromList.show(
+        picked_label = ui_select(
             grouped, title="Swap Valve - choose the new valve",
             group_selector_title="Service", button_name="Place", multiselect=False,
             width=LIST_WIDTH, height=LIST_HEIGHT)
@@ -927,7 +956,14 @@ cur = {"part": None, "conn": None, "idx": 0}   # the new valve and which of its 
 
 def place_valve(end_index):
     """Create the new valve, size it, align it to the neighbor and connect (attach side)."""
-    part = DB.FabricationPart.Create(doc, button, condition, level_id)
+    # Create at the neighbor's size (Revit picks the matching size condition). The condition
+    # overload makes the part at the condition's default size, which may not match the pipe.
+    try:
+        part = DB.FabricationPart.Create(doc, button, target_dia, target_dia, level_id)
+    except Exception as cex:
+        notes.append("Couldn't place it at {} in ({}); used the button's size range instead.".format(
+            inches(target_dia), str(cex).strip().split("\n")[0]))
+        part = DB.FabricationPart.Create(doc, button, condition, level_id)
     conns = get_connectors(part)
     if len(conns) <= end_index:
         raise Exception("The new valve has no connector number {}.".format(end_index + 1))
@@ -1094,6 +1130,9 @@ except Exception as _ex:
 
 def write_report(status):
     """Save everything about this run to Documents\\CI Tools Snapshots. Returns the path or None."""
+    if _T is not None:
+        _T["report_status"] = status
+        return None     # the test button writes one report for all cases
     try:
         starts = []
         if cur.get("part") is not None:
@@ -1139,6 +1178,57 @@ def write_report(status):
         return None
 
 
+# ---- PMI values: read from the old valve now, written onto the new one at the end ----------
+PMI_PREFIX = "PMI"
+pmi_values = []   # (name, storage type, value)
+try:
+    for p in old.Parameters:
+        try:
+            name = p.Definition.Name
+            if not name.startswith(PMI_PREFIX) or p.IsReadOnly or not p.HasValue:
+                continue
+            st = p.StorageType
+            if st == DB.StorageType.String:
+                v = p.AsString()
+                if v is None or v == "":
+                    continue
+            elif st == DB.StorageType.Integer:
+                v = p.AsInteger()
+            elif st == DB.StorageType.Double:
+                v = p.AsDouble()
+            elif st == DB.StorageType.ElementId:
+                v = p.AsElementId()
+            else:
+                continue
+            pmi_values.append((name, st, v))
+        except Exception:
+            pass
+except Exception:
+    pass
+pmi_copied = []
+pmi_failed = []
+
+
+def copy_pmi(part):
+    """Write the old valve's PMI values onto the new valve."""
+    for name, st, v in pmi_values:
+        try:
+            p = part.LookupParameter(name)
+            if p is None:
+                pmi_failed.append("{} (the new valve doesn't have it)".format(name))
+                continue
+            if p.IsReadOnly:
+                pmi_failed.append("{} (read-only on the new valve)".format(name))
+                continue
+            if p.StorageType != st:
+                pmi_failed.append("{} (different value type on the new valve)".format(name))
+                continue
+            p.Set(v)
+            pmi_copied.append(name)
+        except Exception as pex:
+            pmi_failed.append("{} ({})".format(name, str(pex).strip().split("\n")[0]))
+
+
 tg = DB.TransactionGroup(doc, TITLE)
 tg.Start()
 
@@ -1166,9 +1256,9 @@ except Exception as ex:
     tg.RollBack()
     stretch_log.append("Place step failed: {}".format(str(ex).strip().split("\n")[0]))
     rp = write_report("FAILED while placing, nothing changed: {}".format(str(ex).strip().split("\n")[0]))
-    forms.alert("Nothing was changed.\n\nRevit reported:\n{}{}\n\n[{}]".format(
+    ui_alert("Nothing was changed.\n\nRevit reported:\n{}{}\n\n[{}]".format(
         str(ex).strip().split("\n")[0],
-        "\n\nReport saved:\n" + rp if rp else "", BUILD), title=TITLE, exitscript=True)
+        "\n\nReport saved:\n" + rp if rp else "", BUILD), exitscript=True)
 
 # 4b. orientation: rotate in steps or flip the ends, watching the model
 try:
@@ -1239,6 +1329,8 @@ class OrientWindow(forms.WPFWindow):
 
 def ask_orientation():
     """Movable window (remembers where you put it). Closing it with X counts as Done."""
+    if _T is not None:
+        return CH_DONE
     try:
         w = OrientWindow()
         w.ShowDialog()
@@ -1275,8 +1367,7 @@ while True:
         except Exception:
             pass
     except Exception as ex:
-        forms.alert("Couldn't do that:\n{}".format(str(ex).strip().split("\n")[0]),
-                    title=TITLE)
+        ui_alert("Couldn't do that:\n{}".format(str(ex).strip().split("\n")[0]))
 
 # 4c. unpin, then connect the other side (stretching a straight pipe)
 unpinned = 0
@@ -1294,6 +1385,9 @@ try:
                     unpinned += 1
             except Exception:
                 pass
+
+        if pmi_values and cur["part"] is not None:
+            copy_pmi(cur["part"])
 
         other_nb = get_element(other_nb_id) if other_nb_id is not None else None
         other_nconn = connector_by_id(other_nb, other_conn_id) if other_nb is not None else None
@@ -1327,7 +1421,7 @@ if result_ok:
 elif result_ok is False:
     msg += "\nDidn't connect the other side: {}".format(result_msg)
     msg += "\nIt's unpinned so you can finish by hand."
-    if stretch_log:
+    if stretch_log and _T is None:
         output = script.get_output()
         output.print_md("### Swap Valve - what was tried on the other side")
         for line in stretch_log:
@@ -1337,9 +1431,16 @@ elif result_msg:
     msg += "\nNo connection made on the other side: {}".format(result_msg)
 else:
     msg += "\nThere was no other side to connect."
+if pmi_values:
+    msg += "\nPMI values copied ({}): {}".format(len(pmi_copied), ", ".join(pmi_copied) or "none")
+    if pmi_failed:
+        msg += "\nPMI values NOT copied: " + "; ".join(pmi_failed)
 if notes:
     msg += "\n\n" + "\n".join(notes)
 rp = write_report(msg.replace("\n", " | "))
 if rp:
     msg += "\n\nReport saved (send me this file if anything is off):\n" + rp
-forms.alert(msg + "\n\n[" + BUILD + "]", title=TITLE)
+if _T is not None:
+    _T["final"] = msg
+else:
+    forms.alert(msg + "\n\n[" + BUILD + "]", title=TITLE)

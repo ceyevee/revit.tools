@@ -13,4 +13,9 @@ echo "== IronPython 2.7 syntax"
 dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll syntax "${scripts[@]}" || status=1
 echo "== Revit API names"
 python3 -I checks/check_api.py "$api" "${scripts[@]}" || status=1
+echo "== Simulated run: Swap Valve Test (fab simulator, not Revit)"
+simhome="$(mktemp -d)"
+HOME="$simhome" PYTHONPATH="$root/checks/sim" python3 checks/sim/run.py \
+    "CI Tools.tab/Tests.panel/Swap Valve Test.pushbutton/script.py" | tail -3 || status=1
+rm -rf "$simhome"
 exit $status
