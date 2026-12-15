@@ -1,6 +1,8 @@
 """Tiny stand-in for the Revit fabrication API, good enough to run CI Tools scripts end to end
 outside Revit. It is NOT Revit: it catches script errors and logic slips, not Revit behavior."""
+from __future__ import print_function
 import copy, math
+from Autodesk.Revit.DB.Events import FailuresProcessingEventArgs as _FPArgsBase
 
 TOL = 1e-6
 
@@ -494,7 +496,7 @@ class _FA(object):
     def DeleteWarning(s, m): pass
 
 
-class _FArgs(object):
+class _FArgs(_FPArgsBase):
     def GetFailuresAccessor(s): return _FA()
     def SetProcessingResult(s, r): pass
 

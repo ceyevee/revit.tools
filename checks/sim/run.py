@@ -2,8 +2,13 @@
 Usage: PYTHONPATH=checks/sim python3 checks/sim/run.py <script.py> [--shift] [--expect N]
 --shift runs it as a Shift+click; --expect N also fails unless exactly N cases ran.
 The simulator is NOT Revit. It catches script errors and logic slips before Chris tests in Revit."""
-import sys, re, runpy, builtins
-builtins.unicode = str
+from __future__ import print_function
+import sys, re, runpy
+try:
+    import builtins
+    builtins.unicode = str      # CPython 3: the scripts are IronPython 2.7 code
+except ImportError:
+    pass                        # IronPython 2.7 already has unicode
 import pyrevit
 
 shift = "--shift" in sys.argv

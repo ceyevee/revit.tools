@@ -14,12 +14,21 @@ dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll syntax "${scripts[@]}" || s
 echo "== Revit API names"
 python3 -I checks/check_api.py "$api" "${scripts[@]}" || status=1
 echo "== Simulated run: Swap Valve Test (fab simulator, not Revit)"
-simhome="$(mktemp -d)"
 sv="CI Tools.tab/Tests.panel/Swap Valve Test.pushbutton/script.py"
-for args in "--expect 7" "--expect 7" "--shift --expect 48"; do   # quick, quick from saved plan, full
-    echo "-- $args"
-    HOME="$simhome" PYTHONPATH="$root/checks/sim" python3 checks/sim/run.py "$sv" $args | tail -2 || status=1
+pycheck="dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll"
+for engine in ironpython cpython; do
+    simhome="$(mktemp -d)"
+    for args in "--expect 7" "--expect 7" "--shift --expect 48"; do   # quick, quick from saved plan, full
+        echo "-- $engine $args"
+        if [ "$engine" = ironpython ]; then
+            # IronPython 2.7.12 with the real .NET System namespace, like pyRevit
+            HOME="$simhome" IRONPYTHONPATH="$root/checks/sim" $pycheck run checks/sim/run.py "$sv" $args \
+                | tail -2 || status=1
+        else
+            HOME="$simhome" PYTHONPATH="$root/checks/sim:$root/checks/sim/cpython" python3 checks/sim/run.py \
+                "$sv" $args | tail -2 || status=1
+        fi
+    done
+    rm -rf "$simhome"
 done
-grep -h "^Mode:" "$simhome/Documents/CI Tools Snapshots/"*.txt
-rm -rf "$simhome"
 exit $status
