@@ -129,28 +129,30 @@ class FabricationPart(object):
         s.Category = type("Cat", (), {"Name": "MEP Fabrication Pipework"})()
         s.LevelId = ElementId(5)
         kind = button._kind
-        s.ServiceType = {"straight": 1, "valve": 2, "joint": 3, "coupling": 4, "reducer": 5, "bolts": 1}[kind]
+        s.ServiceType = KIND_TYPE[kind]
         r = d / 2.0
+        ends = button.ends_at(d)
         if kind == "straight":
-            L = 10.0
-            s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, button._ends[0]),
-                        Connector(s, 1, XYZ(L, 0, 0), XYZ(1, 0, 0), r, button._ends[1])]
+            L = 21.0
+            s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, ends[0]),
+                        Connector(s, 1, XYZ(L, 0, 0), XYZ(1, 0, 0), r, ends[1])]
             s.Location = LocationCurve()
-        elif kind in ("joint", "coupling", "bolts"):
-            s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, button._ends[0]),
-                        Connector(s, 1, XYZ(0, 0, 0), XYZ(1, 0, 0), r, button._ends[1])]
+        elif kind in CHAIN_KINDS:
+            L = button._len
+            s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, ends[0]),
+                        Connector(s, 1, XYZ(L, 0, 0), XYZ(1, 0, 0), r, ends[1])]
             s.Location = LocationPoint()
         elif kind == "reducer":
-            s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, button._ends[0]),
-                        Connector(s, 1, XYZ(0.5, 0, 0), XYZ(1, 0, 0), r * 0.5, button._ends[1])]
+            s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, ends[0]),
+                        Connector(s, 1, XYZ(0.5, 0, 0), XYZ(1, 0, 0), r * (2.0 / 3.0), ends[1])]
             s.Location = LocationPoint()
         else:
-            s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, button._ends[0]),
-                        Connector(s, 1, XYZ(0.6, 0, 0), XYZ(1, 0, 0), r, button._ends[1])]
+            s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, ends[0]),
+                        Connector(s, 1, XYZ(0.6, 0, 0), XYZ(1, 0, 0), r, ends[1])]
             s.Location = LocationPoint()
         s._params = {"eM_Service Type": Param("eM_Service Type", StorageType.String, None, True)}
         if kind == "valve":
-            for n in ("PMI Valve#", "PMI Area Served", "PMI Comments"):
+            for n in ("PMI Valve#", "PMI Area Served", "PMI Comments", "PMI Location"):
                 s._params[n] = Param(n, StorageType.String, None)
         doc._els[s.Id.Value] = s
     # --- read
@@ -218,22 +220,41 @@ class FabricationPart(object):
 
     @staticmethod
     def ConnectAndCouple(doc, a, b):
+        """Like Revit with a fab service: connects, adding whatever the service puts between these
+        two connector types (joints, couplings, bolt sets, flanges, adapters, welds). Parts with
+        length push a's part away (a straight behind it stretches)."""
         if a.Origin.DistanceTo(b.Origin) > 0.002 or a._z.DotProduct(b._z) > -0.999:
             raise Exception("The fabrication part connectors are not aligned")
         if a.IsConnected or b.IsConnected:
             return False
+        if abs(a.Radius - b.Radius) > 1e-4:
+            raise Exception("sim: connector sizes differ")
         svc = a.Owner._btn._service
-        jb = svc._joint_for(a._body, b._body)
-        if a.Owner._btn._kind in ("joint", "coupling", "bolts") or b.Owner._btn._kind in ("joint", "coupling", "bolts"):
-            jb = None
-        if jb is None:
+        chain = svc._chain_between(b._body, a._body)     # listed from b's side
+        if not chain:
             a.ConnectTo(b)
             return True
-        j = FabricationPart(doc, jb, a.Radius * 2)
-        for c in j._conns:
-            c.Origin = XYZ(a.Origin.X, a.Origin.Y, a.Origin.Z)
-        j._conns[0]._z = b._z; j._conns[1]._z = a._z
-        j._conns[0].ConnectTo(a); j._conns[1].ConnectTo(b)
+        total = sum(btn._len for btn in chain)
+        # Make room like Revit: trim a straight on either side; otherwise push a's part away.
+        if total > 1e-9 and isinstance(b.Owner.Location, LocationCurve):
+            b.Origin = b.Origin.Subtract(b._z.Multiply(total))
+        elif total > 1e-9 and isinstance(a.Owner.Location, LocationCurve):
+            a.Origin = a.Origin.Subtract(a._z.Multiply(total))
+        prev = b
+        p = b.Origin
+        z = b._z
+        for btn in chain:
+            part = FabricationPart(doc, btn, b.Radius * 2)
+            c0, c1 = part._conns
+            c0.Origin = XYZ(p.X, p.Y, p.Z); c0._z = z.Negate()
+            p = p.Add(z.Multiply(btn._len))
+            c1.Origin = XYZ(p.X, p.Y, p.Z); c1._z = z
+            c0.ConnectTo(prev)
+            prev = c1
+        shift = p.Subtract(a.Origin)
+        if shift.GetLength() > 1e-9:
+            ElementTransformUtils.MoveElements(doc, [a.Owner.Id], shift)
+        a.ConnectTo(prev)
         return True
 
     @staticmethod
@@ -273,11 +294,14 @@ class ElementTransformUtils(object):
 
 
 class Button(object):
-    def __init__(s, service, pal, idx, name, kind, ends, sizes=(1, 3, 4)):
+    def __init__(s, service, pal, idx, name, kind, ends, sizes=(1, 3, 4), length=0.0):
         s._service = service; s.ServiceId = service.ServiceId; s.PaletteIndex = pal; s.ButtonIndex = idx
-        s.Name = name; s._kind = kind; s._ends = ends; s._sizes = sizes
+        s.Name = name; s._kind = kind; s._ends = ends; s._sizes = sizes; s._len = length
         s.IsAHanger = kind == "hanger"; s.IsStraight = kind == "straight"; s.IsExcluded = True
         s.ConditionCount = 1
+    def ends_at(s, d):
+        """Connector body ids at size d (feet). _ends may be a function of size."""
+        return s._ends(d) if callable(s._ends) else s._ends
     def GetConditionLowerValue(s, i): return 0.0
     def GetConditionUpperValue(s, i): return 1e9
     def IsUnrestrictedCondition(s, i): return True
@@ -287,14 +311,14 @@ class Button(object):
 class Service(object):
     def __init__(s, sid, name, abbr):
         s.ServiceId = sid; s.Name = name; s.Abbreviation = abbr; s.FabricationSystemName = abbr
-        s._pal = []; s._joint_rules = {}
-    def add(s, pal, name, kind, ends, sizes=(1, 3, 4)):
+        s._pal = []; s._rules = {}
+    def add(s, pal, name, kind, ends, sizes=(1, 3, 4), length=0.0):
         names = [p[0] for p in s._pal]
         if pal not in names:
             s._pal.append((pal, []))
             names.append(pal)
         g = names.index(pal)
-        b = Button(s, g, len(s._pal[g][1]), name, kind, ends, sizes)
+        b = Button(s, g, len(s._pal[g][1]), name, kind, ends, sizes, length)
         s._pal[g][1].append(b)
         return b
     @property
@@ -302,16 +326,28 @@ class Service(object):
     def GetPaletteName(s, g): return s._pal[g][0]
     def GetButtonCount(s, g): return len(s._pal[g][1])
     def GetButton(s, g, b): return s._pal[g][1][b]
-    def _joint_for(s, a, b):
-        return s._joint_rules.get(frozenset((a, b)))
+    def _chain_between(s, from_body, to_body):
+        """Parts the service adds between two connector types, listed from from_body's side."""
+        if (from_body, to_body) in s._rules:
+            return s._rules[(from_body, to_body)]
+        if (to_body, from_body) in s._rules:
+            return list(reversed(s._rules[(to_body, from_body)]))
+        return []
 
 
+# Connector types. 50 is the end of an added part (joint, coupling, flange...): nothing more is
+# added next to it, like a fitting end that matches what it meets.
 CONN_NAMES = {1: ("Grooved Ends", "Grooved End"), 2: ("Victaulic Ends", "Vic Grooved Male"),
               3: ("Flanged 150# Bolt Pattern", "150 # Flange"), 4: ("Solder/Ftg", "Copper Ftg"),
               5: ("Solder/Cup", "Copper Solder Cup"), 6: ("Viega", "Viega Copper Ftg"),
               7: ("Viega", "VIE_ProPress-Socket"), 8: ("Brass Female Pipe Threads", "Hex End Female Pipe Thread"),
-              9: ("Lug Patterns", "150# Lug Pattern")}
-TYPE_NAMES = {1: "Pipework", 2: "Valve", 3: "Joint", 4: "Coupling", 5: "Pipework"}
+              9: ("Lug Patterns", "150# Lug Pattern"), 11: ("Grooved Ends", "Copper Grooved End"),
+              12: ("Buttweld Ends", "Bevel End 37.5"), 13: ("Viega", "VIE_ProPress-Socket XL"),
+              50: ("Fitting", "Matching End")}
+TYPE_NAMES = {1: "Pipework", 2: "Valve", 3: "Joint", 4: "Coupling", 6: "Weld"}
+KIND_TYPE = {"straight": 1, "valve": 2, "joint": 3, "coupling": 4, "reducer": 1, "bolts": 1,
+             "adapter": 1, "weld": 6}
+CHAIN_KINDS = ("joint", "coupling", "bolts", "adapter", "weld")
 
 
 class Config(object):
@@ -322,44 +358,92 @@ class Config(object):
     def GetFabricationConnectorName(s, c): return CONN_NAMES[c][1]
 
 
+# Added parts, from Chris's Revit 2024 runs (Swap Valve Test runs 1 and 2, 2026-12-15).
+COUPLING_107N = ("Style 107N QuickVic Rigid Coupling EHP Gasket", "coupling", 0.0)
+COUPLING_607 = ("Style 607 Rigid Coupling EHP Gasket", "coupling", 0.0)
+NIPPLE_45F = ("No. 45F Flanged Adapter Nipple", "adapter", 0.33)
+BOLTS = ("150# Cap Screw Set", "bolts", 0.0)
+SOLDER = ("Solder Joint", "joint", 0.0)
+THREAD = ("Copper Thread Joint", "joint", 0.0)
+MALE_ADAPTER = ("604-2 Male Fitting Adapter FtgxMPT", "adapter", 0.1)
+COMPANION = ("741 Companion Flange 125#", "adapter", 0.1)
+WELD = ("Butt Weld Joint", "weld", 0.0)
+WELD_NECK = ("150# Raised Face Weld Neck Flange", "adapter", 0.3)
+PP_MPT = ("ProPress x MPT Adapter", "adapter", 0.1)
+PP_FLANGE = ("ProPress Companion Flange", "adapter", 0.1)
+PP_CUP = ("ProPress x C Adapter", "adapter", 0.1)
+CU_VIC = ("Copper x Grooved Adapter", "adapter", 0.2)
+
+# pipe connector -> valve connector: parts added, listed from the pipe side
+RULES = {
+    "grooved": {(1, 2): [COUPLING_107N], (1, 9): [COUPLING_107N, NIPPLE_45F, BOLTS],
+                (1, 3): [COUPLING_107N, NIPPLE_45F, BOLTS], (1, 5): [COUPLING_107N, CU_VIC, SOLDER],
+                (1, 8): [COUPLING_107N, MALE_ADAPTER, THREAD]},
+    "cuvic": {(11, 2): [COUPLING_607], (11, 5): [SOLDER], (11, 8): [SOLDER, MALE_ADAPTER, THREAD],
+              (11, 9): [COUPLING_607, NIPPLE_45F, BOLTS]},
+    "solder": {(4, 5): [SOLDER], (4, 8): [SOLDER, MALE_ADAPTER, THREAD], (4, 9): [SOLDER, COMPANION, BOLTS],
+               (4, 3): [SOLDER, COMPANION, BOLTS], (4, 2): [SOLDER, CU_VIC, COUPLING_107N],
+               (4, 7): [PP_CUP], (4, 13): [PP_CUP], (12, 9): [WELD, WELD_NECK, BOLTS],
+               (12, 5): [WELD, CU_VIC, SOLDER], (12, 2): [WELD, COUPLING_107N]},
+    "propress": {(6, 8): [PP_MPT, THREAD], (6, 9): [PP_FLANGE, BOLTS], (6, 3): [PP_FLANGE, BOLTS],
+                 (6, 5): [PP_CUP, SOLDER], (6, 2): [CU_VIC, COUPLING_107N]},
+}
+
+
 def build_config():
     cfg = Config()
     sid = [100]
 
-    def svc(name, abbr, pipe_end, valves, joint_rules):
+    def svc(name, abbr, pipe_ends, valves, rules, reducer):
         sid[0] += 1
         s = Service(sid[0], name, abbr)
-        s.add("Pipe", "Pipe", "straight", (pipe_end, pipe_end), sizes=())
-        s.add("Fittings", "Concentric Reducer", "reducer", (pipe_end, pipe_end))
-        s.add("Fittings", "Reducing Tee", "valve", (pipe_end, pipe_end))
+        s.add("Pipe", "Pipe", "straight", pipe_ends, sizes=())
+        s.add("Fittings", reducer[0], "reducer", reducer[1])
+        s.add("Fittings", "Reducing Tee", "valve", (1, 1))
         for name_, ends in valves:
             s.add("Valves", name_, "valve", ends)
         s.add("Valves", "Broken Valve", "valve", (1, 1))
-        for (a, b), (jname, kind) in joint_rules.items():
-            jb = s.add("Joints", jname, kind, (a, b))
-            s._joint_rules[frozenset((a, b))] = jb
+        made = {}
+        for key, chain in rules.items():
+            btns = []
+            for (pname, kind, length) in chain:
+                if pname not in made:
+                    made[pname] = s.add("Joints", pname, kind, (50, 50), sizes=(), length=length)
+                btns.append(made[pname])
+            s._rules[key] = btns
         s.add("Hangers", "Clevis", "hanger", (0, 0))
         cfg._services.append(s)
 
-    grooved_j = {(1, 1): ("Grooved Coupling", "coupling"), (1, 2): ("Grooved Coupling", "coupling"),
-                 (1, 3): ("150# Cap Screw Set", "bolts")}   # a Pipework part, not a joint
-    solder_j = {(4, 5): ("Soldered Joint", "joint"), (4, 8): ("Copper x Brass FPT", "joint"),
-                (4, 4): ("Soldered Joint", "joint")}
-    press_j = {(6, 7): ("ProPress Joint", "joint"), (6, 6): ("ProPress Joint", "joint"),
-               (6, 8): ("ProPress x FPT", "joint")}
-    svc("Mechanical Piping: CHWS (CS Grooved Victaulic)", "CHWS", 1,
-        [("Lug Butterfly Valve LD", (3, 3)), ("Grooved Ball Valve", (2, 2)), ("Grooved Butterfly Valve", (2, 2)), ("Lug Butterfly Valve", (3, 3))], grooved_j)
-    svc("Mechanical Piping: CHWS (CU Victaulic)", "CHWS", 4,
-        [("Solder Ball Valve", (5, 5)), ("Solder Gate Valve", (5, 5)), ("Threaded Ball Valve", (8, 8))], solder_j)
+    lug = ("LD-2000 Butterfly Valve", (9, 9))
+    svc("Mechanical Piping: CHWS (CS Grooved Victaulic)", "CHWS", (1, 1),
+        [lug, ("Aquanomix AX2WV Series 2-Way Butterfly Valve", (9, 9)), ("VIC-300 Butterfly Valve Lever Lock", (2, 2))],
+        RULES["grooved"], ("125# Flanged Cast Iron Concentric Reducer", (50, 1)))
+    svc("Mechanical Piping: CHWS (CU Victaulic)", "CHWS", (11, 11),
+        [("Milwaukee Bronze 2-Piece Ball Valve UPBA450 (CxC)", (5, 5)),
+         ("Milwaukee Bronze 2-Piece Ball Valve BA-450 (CxC)", (5, 5)),
+         ("Milwaukee Bronze 2-Piece Ball Valve UPBA400 (FPT)", (8, 8)),
+         ("VIC SERIES 608-N BFLY VLV LL E SEAT", (2, 2))],
+        RULES["cuvic"], ("125# LF Threaded Brass Reducing Coupling", (50, 11)))
     for sys_ in ("HHWS", "DCW"):
         grp = "Mechanical Piping" if sys_ == "HHWS" else "Plumbing - Water"
-        svc("%s: %s (CU Soldered Nibco)" % (grp, sys_), sys_, 4,
-            [("Solder Ball Valve", (5, 5)), ("Solder Check Valve", (5, 5)), ("Threaded Ball Valve", (8, 8))], solder_j)
-        svc("%s: %s (CU Viega ProPress)" % (grp, sys_), sys_, 6,
-            [("ProPress Ball Valve", (7, 7)), ("ProPress Check Valve", (7, 7)), ("Threaded Ball Valve", (8, 8))], press_j)
-    svc("Mechanical Piping: HHWS (CU Solder Nibco x BW Weld Bend)", "HHWS", 4,
-        [("Solder Ball Valve", (5, 5)), ("Solder Balance Valve", (5, 5))], solder_j)
-    svc("Mechanical Piping: CWS (CU Soldered Nibco)", "CWS", 4, [("Solder Ball Valve", (5, 5))], solder_j)
+        svc("%s: %s (CU Soldered Nibco)" % (grp, sys_), sys_, (4, 4),
+            [("Milwaukee Bronze 2-Piece Ball Valve UPBA450 (CxC)", (5, 5)),
+             ("Milwaukee Bronze 2-Piece Ball Valve BA-450 (CxC)", (5, 5)),
+             ("Milwaukee Bronze 2-Piece Ball Valve UPBA400 (FPT)", (8, 8)), lug],
+            RULES["solder"], ("600 Reducing Coupling CxC", (50, 4)))
+        svc("%s: %s (CU Viega ProPress)" % (grp, sys_), sys_, (6, 6),
+            [("RWV 5020AB VALVE", (7, 7)), ("Viega No.2973 Ball Valve (PxP)", (13, 13)),
+             ("Milwaukee Brass 2-Piece Ball Valve BA-400 (FPT)", (8, 8))],
+            RULES["propress"], ("125# LF Threaded Brass Reducing Coupling", (50, 6)))
+    # copper below 2.5", steel buttweld above (as in Chris's model)
+    svc("Mechanical Piping: HHWS (CU Solder Nibco x BW Weld Bend)", "HHWS",
+        lambda d: (12, 12) if d >= 2.5 / 12 else (4, 4),
+        [("S-585-70 Ball Valve", (5, 5)), ("Apollo 77-200 Full Port Soldered End Ball Valve", (5, 5)),
+         ("T-585-70 Ball Valve", (8, 8)), lug, ("Aquanomix AX2WV Series 2-Way Butterfly Valve", (9, 9))],
+        RULES["solder"], ("Concentric Reducer", (50, 4)))
+    svc("Mechanical Piping: CWS (CU Soldered Nibco)", "CWS", (4, 4),
+        [("Milwaukee Bronze 2-Piece Ball Valve UPBA450 (CxC)", (5, 5))], RULES["solder"],
+        ("600 Reducing Coupling CxC", (50, 4)))
     return cfg
 
 
