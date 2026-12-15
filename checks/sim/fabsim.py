@@ -129,14 +129,14 @@ class FabricationPart(object):
         s.Category = type("Cat", (), {"Name": "MEP Fabrication Pipework"})()
         s.LevelId = ElementId(5)
         kind = button._kind
-        s.ServiceType = {"straight": 1, "valve": 2, "joint": 3, "coupling": 4, "reducer": 5}[kind]
+        s.ServiceType = {"straight": 1, "valve": 2, "joint": 3, "coupling": 4, "reducer": 5, "bolts": 1}[kind]
         r = d / 2.0
         if kind == "straight":
             L = 10.0
             s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, button._ends[0]),
                         Connector(s, 1, XYZ(L, 0, 0), XYZ(1, 0, 0), r, button._ends[1])]
             s.Location = LocationCurve()
-        elif kind in ("joint", "coupling"):
+        elif kind in ("joint", "coupling", "bolts"):
             s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, button._ends[0]),
                         Connector(s, 1, XYZ(0, 0, 0), XYZ(1, 0, 0), r, button._ends[1])]
             s.Location = LocationPoint()
@@ -224,7 +224,7 @@ class FabricationPart(object):
             return False
         svc = a.Owner._btn._service
         jb = svc._joint_for(a._body, b._body)
-        if a.Owner._btn._kind in ("joint", "coupling") or b.Owner._btn._kind in ("joint", "coupling"):
+        if a.Owner._btn._kind in ("joint", "coupling", "bolts") or b.Owner._btn._kind in ("joint", "coupling", "bolts"):
             jb = None
         if jb is None:
             a.ConnectTo(b)
@@ -342,13 +342,13 @@ def build_config():
         cfg._services.append(s)
 
     grooved_j = {(1, 1): ("Grooved Coupling", "coupling"), (1, 2): ("Grooved Coupling", "coupling"),
-                 (1, 3): ("Flange Adapter", "coupling")}
+                 (1, 3): ("150# Cap Screw Set", "bolts")}   # a Pipework part, not a joint
     solder_j = {(4, 5): ("Soldered Joint", "joint"), (4, 8): ("Copper x Brass FPT", "joint"),
                 (4, 4): ("Soldered Joint", "joint")}
     press_j = {(6, 7): ("ProPress Joint", "joint"), (6, 6): ("ProPress Joint", "joint"),
                (6, 8): ("ProPress x FPT", "joint")}
     svc("Mechanical Piping: CHWS (CS Grooved Victaulic)", "CHWS", 1,
-        [("Grooved Ball Valve", (2, 2)), ("Grooved Butterfly Valve", (2, 2)), ("Lug Butterfly Valve", (3, 3))], grooved_j)
+        [("Lug Butterfly Valve LD", (3, 3)), ("Grooved Ball Valve", (2, 2)), ("Grooved Butterfly Valve", (2, 2)), ("Lug Butterfly Valve", (3, 3))], grooved_j)
     svc("Mechanical Piping: CHWS (CU Victaulic)", "CHWS", 4,
         [("Solder Ball Valve", (5, 5)), ("Solder Gate Valve", (5, 5)), ("Threaded Ball Valve", (8, 8))], solder_j)
     for sys_ in ("HHWS", "DCW"):
