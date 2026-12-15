@@ -1,0 +1,31 @@
+name: Checks
+
+# Cloud checks on every push and pull request. Nothing here touches Revit.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache Revit API name lists
+        uses: actions/cache@v4
+        with:
+          path: checks/.api
+          key: revit-api-${{ hashFiles('checks/revit-versions.txt', 'checks/PyCheck/Program.cs') }}
+
+      - name: Run checks
+        run: checks/run_all.sh checks/.api

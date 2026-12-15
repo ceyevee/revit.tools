@@ -1,0 +1,35 @@
+# CI Tools: notes for Claude
+
+pyRevit extension ("CI Tools" ribbon tab) for MEP Fabrication piping and plumbing work in Revit.
+The repo root IS the extension folder: pyRevit clones it into
+`%APPDATA%\pyRevit\Extensions\CI Tools.extension`. Only `CI Tools.tab/` (and later `lib/`) load in Revit.
+
+## Owner and rules (Chris)
+- Plan first. Don't build or change tools until a plan is agreed and Chris says go. Small debug fixes to an existing button are fine.
+- Test before handing over: `checks/run_all.sh` must pass, and say what still needs a check in Revit.
+- Chris's work PC: no new software (no GitHub Desktop, no Claude app). Only pyRevit and a browser.
+- Explain changes in plain language. When something needs a Revit test, say exactly what to click and what to expect.
+- One button per connector type, each with its own icon. Short button names.
+
+## Revit and engine
+- Must work on Revit 2023 through the newest Chris uses (now 2026). Versions live in `checks/revit-versions.txt`.
+- Scripts run in pyRevit's IronPython 2.7: no f-strings, use `unicode()`, `.format()`.
+- Version differences must be guarded. Example: `ElementId.Value` (2024+) vs `IntegerValue` (removed in 2026).
+- `FabricationPartJustification` is in `DB.Fabrication`, not `DB`.
+
+## Fabrication facts
+- Pipes are MEP Fabrication Pipework (`FabricationPart`). Valves are mostly fabrication parts, sometimes .rfa families. Detect both.
+- The fab config is on a read-only company drive. Fix problems in code, not content.
+- `eM_Service Type` values: Joint, Coupling (Victaulic grooved), Pipework (pipes AND adapters/nipples), Valve.
+- When swapping valves, copy ONLY parameters whose names start with "PMI".
+- Connect like Evolve Connect Elements: move the fixed chain while still attached, then connect. Ids change after connects, so re-find parts by walking connectors.
+- Not automatable: Edit Part dialog, the active palette service, calling Evolve tools.
+
+## Layout
+- `CI Tools.tab/<Panel>.panel/<Button>.pushbutton/script.py` (+ `bundle.yaml`, `icon.png` 96x96).
+- `checks/`: cloud checks. `PyCheck` (C#) compiles scripts with IronPython 2.7.12 and dumps Revit API names
+  from the Nice3point reference packages. `check_api.py` checks every `DB.X.Y` against each Revit version.
+- Run everything: `checks/run_all.sh` (needs .NET 8 and Python 3). CI runs the same on every push and PR.
+
+## Git
+- Work on a branch, open a PR, and Chris merges. Never push to `main` directly.
