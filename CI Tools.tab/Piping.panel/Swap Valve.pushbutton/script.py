@@ -13,7 +13,7 @@ from pyrevit import revit, DB, forms, script
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Swap Valve"
-BUILD = "build 18 (joints do not count toward chain limit)"
+BUILD = "build 19 (removed unused alignment path; same behavior as 18)"
 JOINT_PARAM = "eM_Service Type"   # parameter that marks an element as a joint
 # What to do with a part of each eM_Service Type that sits between the valve and the pipe/fitting:
 #   "delete"       - auto-generated joint: deleted on both sides (Revit re-adds it when connecting)
@@ -478,21 +478,7 @@ def connected_ref(conn):
 
 
 def align_to(mover, fixed):
-    ok = False
-    try:
-        just = None
-        for nm in ("Middle", "Center"):
-            if hasattr(DB.FabricationPartJustification, nm):
-                just = getattr(DB.FabricationPartJustification, nm)
-                break
-        if just is not None:
-            ok = DB.FabricationPart.AlignPartByConnectorToConnector(
-                doc, mover, fixed, 0.0, 0.0, just)
-    except Exception:
-        ok = False
-    if not ok:
-        ok = DB.FabricationPart.AlignPartByConnectors(doc, mover, fixed, 0.0)
-    return ok
+    return DB.FabricationPart.AlignPartByConnectors(doc, mover, fixed, 0.0)
 
 
 def join(a, b):
@@ -963,20 +949,7 @@ def place_valve(end_index):
     if fixed is None:
         raise Exception("Couldn't find the neighbor's connector after deleting the valve.")
 
-    aligned = False
-    try:
-        just = None
-        for nm in ("Middle", "Center"):
-            if hasattr(DB.FabricationPartJustification, nm):
-                just = getattr(DB.FabricationPartJustification, nm)
-                break
-        if just is not None:
-            aligned = DB.FabricationPart.AlignPartByConnectorToConnector(
-                doc, mover, fixed, 0.0, 0.0, just)
-    except Exception:
-        aligned = False
-    if not aligned:
-        aligned = DB.FabricationPart.AlignPartByConnectors(doc, mover, fixed, 0.0)
+    aligned = DB.FabricationPart.AlignPartByConnectors(doc, mover, fixed, 0.0)
     if not aligned:
         raise Exception("Revit couldn't align the new valve to the neighbor.")
 
