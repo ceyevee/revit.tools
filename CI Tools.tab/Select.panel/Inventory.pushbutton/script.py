@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 __title__ = "Inventory"
-__doc__ = ("Writes a report of every loaded fabrication service, what is in your model (by service "
-           "and eM_Service Type, with connector types), and optionally a probe of palette buttons "
-           "that match words you type (nothing is left in the model).")
+__doc__ = ("Writes a report of every loaded fabrication service and palette button, what is in your "
+           "model (by service and eM_Service Type, with connector types), and a probe of every "
+           "button and size condition: each part is placed, read and rolled back, so nothing is "
+           "left in the model. Shows a progress bar; Cancel keeps what was probed so far.")
 
 import os
+import time
 import datetime
 from collections import defaultdict
 from System.Collections.Generic import List
@@ -12,7 +14,6 @@ from pyrevit import revit, DB, forms, script
 
 TITLE = "Inventory"
 JOINT_PARAM = "eM_Service Type"
-MAX_PROBE = 200
 
 uidoc = revit.uidoc
 doc = revit.doc
@@ -92,16 +93,6 @@ def dim_names(part):
         return []
 
 
-keywords = forms.ask_for_string(
-    default="",
-    prompt="Leave blank and click OK for a read-only inventory (recommended).\n"
-           "Optional: words to probe palette buttons (e.g. valve, coupling, flange).\n"
-           "A probe places sample parts and rolls them back, so nothing is kept.",
-    title=TITLE)
-if keywords is None:
-    script.exit()
-words = [w.strip().lower() for w in keywords.split(",") if w.strip()]
-
 lines = []
 add = lines.append
 add(u"SERVICE INVENTORY  {}".format(datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
@@ -130,9 +121,19 @@ for service in config.GetAllLoadedServices():
         palette_lines.append(u"    palette '{}': {} buttons".format(gname, n))
         for b in range(n):
             try:
-                buttons.append((sname, gname, service.GetButton(g, b)))
+                button = service.GetButton(g, b)
             except Exception:
-                pass
+                continue
+            buttons.append((sname, gname, button))
+            flags = []
+            if button.IsAHanger:
+                flags.append(u"hanger")
+            if button.IsExcluded:
+                flags.append(u"excluded")
+            if button.IsStraight:
+                flags.append(u"straight")
+            palette_lines.append(u"        {}{}  ({} size conditions)".format(
+                button.Name, u" [" + u", ".join(flags) + u"]" if flags else u"", button.ConditionCount))
     add(u"service '{}' (id {}): {} palettes, {} buttons".format(sname, service.ServiceId, pcount, total))
     lines.extend(palette_lines)
 add(u"")
@@ -166,44 +167,107 @@ for key in sorted(counts.keys()):
         add(u"    {} x  connectors: {}".format(n, labels))
 add(u"")
 
-# ---- 3. probe buttons (created and rolled back) ----------------------------------------
-if words:
-    add(u"=== 3. BUTTON PROBE (words: {}) ===".format(", ".join(words)))
-    chosen = [b for b in buttons
-              if any(w in (b[1] + u" " + b[2].Name).lower() for w in words)
-              and not b[2].IsAHanger]
-    add(u"{} matching buttons{}".format(len(chosen),
-                                         "" if len(chosen) <= MAX_PROBE else
-                                         " (probing the first {})".format(MAX_PROBE)))
-    chosen = chosen[:MAX_PROBE]
-    level_id = DB.ElementId.InvalidElementId
+# ---- 3. probe every button and size condition (each one rolled back) ------------------
+def probe_targets():
+    out = []
+    for sname, gname, button in buttons:
+        if button.IsAHanger or button.IsExcluded:
+            continue
+        count = max(1, button.ConditionCount)
+        for cond in range(count):
+            out.append((sname, gname, button, cond))
+    return out
+
+
+def condition_text(button, cond):
     try:
-        level_id = doc.ActiveView.GenLevel.Id
+        if button.ConditionCount < 2:
+            return u""
+        return u" (condition {}: {})".format(cond, button.GetConditionDescription(cond))
     except Exception:
+        return u" (condition {})".format(cond)
+
+
+def part_line(part):
+    bits = []
+    for label, getter in ((u"product", lambda: part.ProductLongDescription or part.ProductName),
+                          (u"alias", lambda: part.Alias),
+                          (u"CID", lambda: part.ItemCustomId),
+                          (u"size", lambda: part.Size)):
         try:
-            lv = list(DB.FilteredElementCollector(doc).OfClass(DB.Level))[0]
-            level_id = lv.Id
+            v = getter()
+            if v not in (None, u"", ""):
+                bits.append(u"{}: {}".format(label, u(v)))
         except Exception:
             pass
-    t = DB.Transaction(doc, "Inventory probe (rolled back)")
-    t.Start()
+    return u"  | ".join(bits)
+
+
+targets = probe_targets()
+add(u"=== 3. BUTTON PROBE (every button and size condition, hangers and excluded skipped) ===")
+add(u"{} button/condition combinations".format(len(targets)))
+level_id = DB.ElementId.InvalidElementId
+try:
+    level_id = doc.ActiveView.GenLevel.Id
+except Exception:
     try:
-        for sname, gname, button in chosen:
+        level_id = list(DB.FilteredElementCollector(doc).OfClass(DB.Level))[0].Id
+    except Exception:
+        pass
+
+summary_types = defaultdict(lambda: defaultdict(int))   # service -> eM_Service Type -> count
+summary_conns = defaultdict(lambda: defaultdict(int))   # service -> connector type -> count
+probed = failed = 0
+cancelled = False
+started = time.time()
+t = DB.Transaction(doc, "Inventory probe (rolled back)")
+t.Start()
+try:
+    with forms.ProgressBar(title="Inventory probe {value} of {max_value}", cancellable=True) as pb:
+        for i, (sname, gname, button, cond) in enumerate(targets):
+            if pb.cancelled:
+                cancelled = True
+                break
+            pb.update_progress(i + 1, len(targets))
+            head = u"[{} > {} > {}{}]".format(sname, gname, button.Name, condition_text(button, cond))
+            st = DB.SubTransaction(doc)
+            st.Start()
             try:
-                cond = 0
                 part = DB.FabricationPart.Create(doc, button, cond, level_id)
                 conns = get_connectors(part)
-                add(u"[{} > {} > {}]  {}: {}  | shape: {}  | {} connectors".format(
-                    sname, gname, button.Name, JOINT_PARAM, param_text(part, JOINT_PARAM),
-                    loc_kind(part), len(conns)))
-                add(u"    connector types: {}".format(u" | ".join([conn_label(c) for c in conns])))
+                labels = [conn_label(c) for c in conns]
+                stype = param_text(part, JOINT_PARAM) or u"(none)"
+                add(u"{}  {}: {}  | shape: {}  | {} connectors".format(
+                    head, JOINT_PARAM, stype, loc_kind(part), len(conns)))
+                add(u"    connector types: {}".format(u" | ".join(labels)))
+                info = part_line(part)
+                if info:
+                    add(u"    {}".format(info))
                 add(u"    dimensions: {}".format(u", ".join(dim_names(part))))
+                summary_types[sname][stype] += 1
+                for lab in labels:
+                    summary_conns[sname][lab] += 1
+                probed += 1
             except Exception as ex:
-                add(u"[{} > {} > {}]  could not create: {}".format(
-                    sname, gname, button.Name, u(ex).strip().split("\n")[0]))
-    finally:
-        t.RollBack()
-    add(u"")
+                failed += 1
+                add(u"{}  could not create: {}".format(head, u(ex).strip().split("\n")[0]))
+            finally:
+                st.RollBack()
+finally:
+    t.RollBack()
+add(u"{} probed, {} could not be created, {:.0f} s{}".format(
+    probed, failed, time.time() - started, u"  (CANCELLED: partial results)" if cancelled else u""))
+add(u"")
+
+# ---- 4. summary per service -------------------------------------------------------------
+add(u"=== 4. SUMMARY PER SERVICE (from the probe) ===")
+for sname in sorted(summary_types.keys()):
+    add(u"service '{}'".format(sname))
+    add(u"    {}: {}".format(JOINT_PARAM, u", ".join(
+        u"{} x{}".format(k, v) for k, v in sorted(summary_types[sname].items()))))
+    add(u"    connector types: {}".format(u", ".join(
+        u"{} x{}".format(k, v) for k, v in sorted(summary_conns[sname].items(), key=lambda kv: -kv[1]))))
+add(u"")
 
 folder = os.path.join(os.path.expanduser("~"), "Documents", "CI Tools Snapshots")
 if not os.path.isdir(folder):
