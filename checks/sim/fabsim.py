@@ -23,6 +23,24 @@ class XYZ(object):
     def __repr__(s): return "XYZ(%.4f,%.4f,%.4f)" % (s.X, s.Y, s.Z)
 
 
+def _cross(a, b):
+    return XYZ(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X)
+
+
+def _rot(v, axis, ang):
+    """Rotate vector v about unit axis by ang (right hand rule)."""
+    c, s_ = math.cos(ang), math.sin(ang)
+    return v.Multiply(c).Add(_cross(axis, v).Multiply(s_)).Add(axis.Multiply(axis.DotProduct(v) * (1 - c)))
+
+
+XYZ.CrossProduct = lambda s, o: _cross(s, o)
+XYZ.BasisX = XYZ(1, 0, 0); XYZ.BasisY = XYZ(0, 1, 0); XYZ.BasisZ = XYZ(0, 0, 1)
+
+
+class Transform(object):
+    def __init__(s, o, x, y, z): s.Origin = o; s.BasisX = x; s.BasisY = y; s.BasisZ = z
+
+
 class ElementId(object):
     def __init__(s, v): s.Value = int(v)
     def __eq__(s, o): return isinstance(o, ElementId) and o.Value == s.Value
@@ -67,7 +85,8 @@ class LocationPoint(object): pass
 
 
 class Basis(object):
-    def __init__(s, z): s.BasisZ = z
+    def __init__(s, z, x=None, o=None):
+        s.BasisZ = z; s.BasisX = x; s.Origin = o
 
 
 class Connector(object):
@@ -75,7 +94,7 @@ class Connector(object):
         s.Owner = owner; s.Id = cid; s.Origin = origin; s._z = z; s.Radius = radius
         s._body = body_id; s.refs = []; s.ConnectorType = ConnectorType.Physical
     @property
-    def CoordinateSystem(s): return Basis(s._z)
+    def CoordinateSystem(s): return Basis(s._z, s.Owner._X, s.Origin)
     @property
     def IsConnected(s): return bool(s.refs)
     @property
@@ -132,31 +151,56 @@ class FabricationPart(object):
         s.LevelId = ElementId(5)
         kind = button._kind
         s.ServiceType = KIND_TYPE[kind]
+        s._X, s._Y, s._Z = XYZ(1, 0, 0), XYZ(0, 1, 0), XYZ(0, 0, 1)   # the part's own frame
+        s._o = XYZ(0, 0, 0)
         r = d / 2.0
         ends = button.ends_at(d)
+
+        def two(L, r2=None):
+            return [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, ends[0]),
+                    Connector(s, 1, XYZ(L, 0, 0), XYZ(1, 0, 0), r if r2 is None else r2, ends[1])]
         if kind == "straight":
-            L = 21.0
-            s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, ends[0]),
-                        Connector(s, 1, XYZ(L, 0, 0), XYZ(1, 0, 0), r, ends[1])]
+            s._conns = two(21.0)
             s.Location = LocationCurve()
         elif kind in CHAIN_KINDS:
-            L = button._len
-            s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, ends[0]),
-                        Connector(s, 1, XYZ(L, 0, 0), XYZ(1, 0, 0), r, ends[1])]
+            s._conns = two(button._len)
             s.Location = LocationPoint()
         elif kind == "reducer":
-            s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, ends[0]),
-                        Connector(s, 1, XYZ(0.5, 0, 0), XYZ(1, 0, 0), r * (2.0 / 3.0), ends[1])]
+            s._conns = two(0.5, r * (2.0 / 3.0))
+            s.Location = LocationPoint()
+        elif kind == "tee":
+            # run along X, branch toward +Y
+            s._conns = two(0.6) + [Connector(s, 2, XYZ(0.3, 0.3, 0), XYZ(0, 1, 0), r, ends[2])]
+            s.Location = LocationPoint()
+        elif kind == "plug":
+            # two connectors like Chris's 3/4" plug: one on the valve, the other open
+            s._conns = two(0.08)
+            s.Location = LocationPoint()
+        elif kind == "cap":
+            s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, ends[0])]
             s.Location = LocationPoint()
         else:
-            s._conns = [Connector(s, 0, XYZ(0, 0, 0), XYZ(-1, 0, 0), r, ends[0]),
-                        Connector(s, 1, XYZ(0.6, 0, 0), XYZ(1, 0, 0), r, ends[1])]
+            # valves: a length of their own, so a swap changes the length to make up
+            s._conns = two(0.4 + (sum(ord(ch) for ch in button.Name) % 7) * 0.05)
             s.Location = LocationPoint()
         s._params = {"eM_Service Type": Param("eM_Service Type", StorageType.String, None, True)}
         if kind == "valve":
             for n in ("PMI Valve#", "PMI Area Served", "PMI Comments", "PMI Location"):
                 s._params[n] = Param(n, StorageType.String, None)
         doc._els[s.Id.Value] = s
+    # --- geometry
+    def _translate(s, v):
+        s._o = s._o.Add(v)
+        for c in s._conns:
+            c.Origin = c.Origin.Add(v)
+    def _rotate(s, point, axis, ang):
+        axis = axis.Normalize()
+        def rp(p): return point.Add(_rot(p.Subtract(point), axis, ang))
+        s._o = rp(s._o)
+        for c in s._conns:
+            c.Origin = rp(c.Origin); c._z = _rot(c._z, axis, ang)
+        s._X, s._Y, s._Z = _rot(s._X, axis, ang), _rot(s._Y, axis, ang), _rot(s._Z, axis, ang)
+    def GetTransform(s): return Transform(s._o, s._X, s._Y, s._Z)
     # --- read
     @property
     def Id(s):
@@ -207,17 +251,24 @@ class FabricationPart(object):
 
     @staticmethod
     def AlignPartByConnectors(doc, mover, fixed, ang):
+        """Turn the part the shortest way so mover faces fixed, then move it onto fixed.
+        (Whether Revit keeps the roll this way is unknown; Swap Valve measures and fixes the roll.)"""
         part = mover.Owner
-        if mover._z.DotProduct(fixed._z) > 0:   # same direction: turn the part around
-            o = mover.Origin
-            for c in part._conns:
-                rel = c.Origin.Subtract(o)
-                c.Origin = o.Subtract(rel)
-                c._z = c._z.Negate()
-        if abs(abs(mover._z.DotProduct(fixed._z)) - 1) > 1e-6:
-            raise Exception("sim: only in-line alignment is simulated")
-        v = fixed.Origin.Subtract(mover.Origin)
-        _move_part(part, v, drag=False)
+        want = fixed._z.Negate()
+        dot = max(-1.0, min(1.0, mover._z.DotProduct(want)))
+        if dot < 1 - 1e-9:
+            axis = _cross(mover._z, want)
+            if axis.GetLength() < 1e-9:      # opposite: turn half way round a side axis
+                axis = part._Z if abs(part._Z.DotProduct(mover._z)) < 0.9 else part._Y
+                axis = axis.Subtract(mover._z.Multiply(axis.DotProduct(mover._z)))
+            part._rotate(mover.Origin, axis, math.acos(dot))
+        part._translate(fixed.Origin.Subtract(mover.Origin))
+        if ang:
+            part._rotate(mover.Origin, mover._z, ang)
+        for c in part._conns:
+            for o in list(c.refs):
+                if o.Origin.DistanceTo(c.Origin) > 0.002 or o._z.DotProduct(c._z) > -0.999:
+                    c.DisconnectFrom(o)
         return True
 
     @staticmethod
@@ -247,10 +298,9 @@ class FabricationPart(object):
         z = b._z
         for btn in chain:
             part = FabricationPart(doc, btn, b.Radius * 2)
+            FabricationPart.AlignPartByConnectors(doc, part._conns[0], prev, 0.0)
             c0, c1 = part._conns
-            c0.Origin = XYZ(p.X, p.Y, p.Z); c0._z = z.Negate()
-            p = p.Add(z.Multiply(btn._len))
-            c1.Origin = XYZ(p.X, p.Y, p.Z); c1._z = z
+            p = c1.Origin
             c0.ConnectTo(prev)
             prev = c1
         shift = p.Subtract(a.Origin)
@@ -260,15 +310,11 @@ class FabricationPart(object):
         return True
 
     @staticmethod
-    def RotateConnectedPartByConnector(doc, c, ang): return True
-
-
-def _move_part(part, v, drag=True, moved=None):
-    for c in part._conns:
-        c.Origin = c.Origin.Add(v)
-        if not drag:
-            for o in list(c.refs):
-                c.DisconnectFrom(o)
+    def RotateConnectedPartByConnector(doc, c, ang):
+        """Turns c's part about c's axis. The sign is the opposite of the right hand rule on c's
+        direction, on purpose: Revit's sign is not documented, so Swap Valve must measure."""
+        c.Owner._rotate(c.Origin, c._z, -ang)
+        return True
 
 
 class ElementTransformUtils(object):
@@ -280,9 +326,7 @@ class ElementTransformUtils(object):
     def MoveElements(doc, ids, v):
         moved = set(i.Value for i in ids)
         for i in ids:
-            p = doc._els[i.Value]
-            for c in p._conns:
-                c.Origin = c.Origin.Add(v)
+            doc._els[i.Value]._translate(v)
         for i in ids:
             p = doc._els[i.Value]
             for c in p._conns:
@@ -345,10 +389,11 @@ CONN_NAMES = {1: ("Grooved Ends", "Grooved End"), 2: ("Victaulic Ends", "Vic Gro
               7: ("Viega", "VIE_ProPress-Socket"), 8: ("Brass Female Pipe Threads", "Hex End Female Pipe Thread"),
               9: ("Lug Patterns", "150# Lug Pattern"), 11: ("Grooved Ends", "Copper Grooved End"),
               12: ("Buttweld Ends", "Bevel End 37.5"), 13: ("Viega", "VIE_ProPress-Socket XL"),
+              14: ("Threaded Ends", "Male Pipe Thread"), 0: ("", "None"),
               50: ("Fitting", "Matching End")}
 TYPE_NAMES = {1: "Pipework", 2: "Valve", 3: "Joint", 4: "Coupling", 6: "Weld"}
 KIND_TYPE = {"straight": 1, "valve": 2, "joint": 3, "coupling": 4, "reducer": 1, "bolts": 1,
-             "adapter": 1, "weld": 6}
+             "adapter": 1, "weld": 6, "tee": 1, "plug": 1, "cap": 1}
 CHAIN_KINDS = ("joint", "coupling", "bolts", "adapter", "weld")
 
 
@@ -375,19 +420,25 @@ PP_MPT = ("ProPress x MPT Adapter", "adapter", 0.1)
 PP_FLANGE = ("ProPress Companion Flange", "adapter", 0.1)
 PP_CUP = ("ProPress x C Adapter", "adapter", 0.1)
 CU_VIC = ("Copper x Grooved Adapter", "adapter", 0.2)
+FEMALE_ADAPTER = ("603 Female Adapter CxFPT", "adapter", 0.1)
+PP_FEMALE = ("ProPress x FPT Adapter", "adapter", 0.1)
 
 # pipe connector -> valve connector: parts added, listed from the pipe side
 RULES = {
-    "grooved": {(1, 2): [COUPLING_107N], (1, 9): [COUPLING_107N, NIPPLE_45F, BOLTS],
+    "grooved": {(8, 14): [THREAD],
+                (1, 2): [COUPLING_107N], (1, 9): [COUPLING_107N, NIPPLE_45F, BOLTS],
                 (1, 3): [COUPLING_107N, NIPPLE_45F, BOLTS], (1, 5): [COUPLING_107N, CU_VIC, SOLDER],
                 (1, 8): [COUPLING_107N, MALE_ADAPTER, THREAD]},
-    "cuvic": {(11, 2): [COUPLING_607], (11, 5): [SOLDER], (11, 8): [SOLDER, MALE_ADAPTER, THREAD],
+    "cuvic": {(5, 14): [SOLDER, FEMALE_ADAPTER, THREAD], (8, 14): [THREAD],
+              (11, 2): [COUPLING_607], (11, 5): [SOLDER], (11, 8): [SOLDER, MALE_ADAPTER, THREAD],
               (11, 9): [COUPLING_607, NIPPLE_45F, BOLTS]},
-    "solder": {(4, 5): [SOLDER], (4, 8): [SOLDER, MALE_ADAPTER, THREAD], (4, 9): [SOLDER, COMPANION, BOLTS],
+    "solder": {(5, 14): [SOLDER, FEMALE_ADAPTER, THREAD], (8, 14): [THREAD],
+               (4, 5): [SOLDER], (4, 8): [SOLDER, MALE_ADAPTER, THREAD], (4, 9): [SOLDER, COMPANION, BOLTS],
                (4, 3): [SOLDER, COMPANION, BOLTS], (4, 2): [SOLDER, CU_VIC, COUPLING_107N],
                (4, 7): [PP_CUP], (4, 13): [PP_CUP], (12, 9): [WELD, WELD_NECK, BOLTS],
                (12, 5): [WELD, CU_VIC, SOLDER], (12, 2): [WELD, COUPLING_107N]},
-    "propress": {(6, 8): [PP_MPT, THREAD], (6, 9): [PP_FLANGE, BOLTS], (6, 3): [PP_FLANGE, BOLTS],
+    "propress": {(7, 14): [PP_FEMALE, THREAD], (13, 14): [PP_FEMALE, THREAD],
+                 (6, 8): [PP_MPT, THREAD], (6, 9): [PP_FLANGE, BOLTS], (6, 3): [PP_FLANGE, BOLTS],
                  (6, 5): [PP_CUP, SOLDER], (6, 2): [CU_VIC, COUPLING_107N]},
 }
 
@@ -402,6 +453,15 @@ def build_config():
         s.add("Pipe", "Pipe", "straight", pipe_ends, sizes=())
         s.add("Fittings", reducer[0], "reducer", reducer[1])
         s.add("Fittings", "Reducing Tee", "valve", (1, 1))
+        if callable(pipe_ends):
+            s.add("Fittings", "Tee", "tee", lambda d: tuple(pipe_ends(d)) + (pipe_ends(d)[0],))
+        else:
+            s.add("Fittings", "Tee", "tee", tuple(pipe_ends) + (pipe_ends[0],))
+        if pipe_ends == (6, 6):
+            s.add("Fittings", "ProPress Plug", "plug", (6, 0))     # pressed plug
+        else:
+            s.add("Fittings", "Threaded Plug", "plug", (14, 0))
+        s.add("Fittings", "Cap", "cap", (50,))
         for name_, ends in valves:
             s.add("Valves", name_, "valve", ends)
         s.add("Valves", "Broken Valve", "valve", (1, 1))
@@ -503,27 +563,34 @@ class _FArgs(_FPArgsBase):
 
 class Doc(object):
     def __init__(s):
-        s.Title = "SIM"; s.Application = App(); s._state = {"els": {}, "next": 1000}
+        s.Title = "SIM"; s.Application = App(); s._state = {"els": {}, "next": 1000, "tags": {}}
         s._cfg = build_config()
         lvl = Level(); lvl.Id = ElementId(5)
         s._levels = [lvl]
-        s.ActiveView = type("V", (), {"GenLevel": lvl})()
+        s.ActiveView = View(ElementId(7), lvl)
     @property
     def _els(s): return s._state["els"]
+    @property
+    def _tags(s): return s._state["tags"]
     def _next(s):
         s._state["next"] += 1; return s._state["next"]
     def _snapshot(s):
         data = {}
         for k, e in s._els.items():
             data[k] = (e.Pinned, [(c, c.Origin, c._z, c.Radius, list(c.refs)) for c in e._conns],
-                       dict((n, p.v) for n, p in e._params.items()))
-        return {"els": dict(s._els), "next": s._state["next"], "data": data}
+                       dict((n, p.v) for n, p in e._params.items()), (e._o, e._X, e._Y, e._Z))
+        tags = dict((k, t._state()) for k, t in s._tags.items())
+        return {"els": dict(s._els), "next": s._state["next"], "data": data, "tags": dict(s._tags),
+                "tagdata": tags}
     def _restore(s, snap):
-        s._state = {"els": dict(snap["els"]), "next": snap["next"]}
-        for k, (pinned, conns, params) in snap["data"].items():
+        s._state = {"els": dict(snap["els"]), "next": snap["next"], "tags": dict(snap["tags"])}
+        for k, st in snap["tagdata"].items():
+            s._tags[k]._set_state(st)
+        for k, (pinned, conns, params, frame) in snap["data"].items():
             e = s._els[k]
             e.Pinned = pinned
             e._deleted = False
+            e._o, e._X, e._Y, e._Z = frame
             for c, o, z, r, refs in conns:
                 c.Origin, c._z, c.Radius, c.refs = o, z, r, list(refs)
             for n, v in params.items():
@@ -533,26 +600,102 @@ class Doc(object):
             h(s.Application, _FArgs())
     def GetElement(s, eid):
         v = eid.Value if isinstance(eid, ElementId) else int(eid)
-        return s._els.get(v)
+        if v == 7:
+            return s.ActiveView
+        return s._els.get(v) or s._tags.get(v)
     def Delete(s, ids):
         if isinstance(ids, ElementId): ids = [ids]
         for i in list(ids):
+            if s._tags.pop(i.Value, None) is not None:
+                continue
             p = s._els.pop(i.Value, None)
             if p is None: continue
+            for k, t in list(s._tags.items()):      # Revit deletes the tags of a deleted element
+                if t._el == i.Value:
+                    del s._tags[k]
             p._deleted = True
             for c in p._conns:
                 for o in list(c.refs): c.DisconnectFrom(o)
     def Regenerate(s): pass
 
 
+class View(object):
+    def __init__(s, vid, lvl):
+        s.Id = vid; s.GenLevel = lvl; s.Name = "Sim Plan"; s.ViewType = ViewType.FloorPlan
+
+
+class ViewType(object):
+    FloorPlan = Enum("FloorPlan"); ThreeD = Enum("ThreeD")
+
+
+class TagOrientation(object):
+    Horizontal = Enum("Horizontal"); Vertical = Enum("Vertical")
+
+
+class LeaderEndCondition(object):
+    Attached = Enum("Attached"); Free = Enum("Free")
+
+
+class BuiltInCategory(object):
+    OST_FabricationPipeworkTags = Enum("OST_FabricationPipeworkTags")
+
+
+class Reference(object):
+    def __init__(s, element): s.ElementId = element.Id
+
+
+TAG_TYPE_ID = ElementId(9)
+
+
+class IndependentTag(object):
+    """Just enough of a tag: owner view, head, leader, the element it tags."""
+    def __init__(s, doc, type_id, view_id, el_id, leader, orient, pnt):
+        s.Id = ElementId(doc._next()); s._type = type_id; s.OwnerViewId = view_id; s._el = el_id
+        s.HasLeader = leader; s.TagOrientation = orient; s.TagHeadPosition = pnt
+        s.LeaderEndCondition = LeaderEndCondition.Attached; s._end = None; s._elbow = None
+        s.RotationAngle = 0.0
+        doc._tags[s.Id.Value] = s
+    def _state(s):
+        return (s.TagHeadPosition, s.HasLeader, s.TagOrientation, s.LeaderEndCondition, s._end, s._elbow,
+                s.RotationAngle)
+    def _set_state(s, st):
+        (s.TagHeadPosition, s.HasLeader, s.TagOrientation, s.LeaderEndCondition, s._end, s._elbow,
+         s.RotationAngle) = st
+    @staticmethod
+    def Create(doc, type_id, view_id, ref, leader, orient, pnt):
+        if type_id != TAG_TYPE_ID:
+            raise Exception("sim: unknown tag type")
+        if doc.GetElement(ref.ElementId) is None:
+            raise Exception("sim: nothing to tag")
+        return IndependentTag(doc, type_id, view_id, ref.ElementId.Value, leader, orient, pnt)
+    def GetTypeId(s): return s._type
+    def GetTaggedLocalElementIds(s): return [ElementId(s._el)]
+    def GetTaggedReferences(s):
+        r = Reference.__new__(Reference); r.ElementId = ElementId(s._el); return [r]
+    def HasLeaderElbow(s, ref): return s._elbow is not None
+    def GetLeaderElbow(s, ref): return s._elbow
+    def SetLeaderElbow(s, ref, p): s._elbow = p
+    def GetLeaderEnd(s, ref):
+        if s.LeaderEndCondition is not LeaderEndCondition.Free:
+            raise Exception("sim: leader end is attached")
+        return s._end
+    def SetLeaderEnd(s, ref, p): s._end = p
+
+
 class FilteredElementCollector(object):
-    def __init__(s, doc): s.doc = doc
+    def __init__(s, doc, view_id=None): s.doc = doc; s._cat = None
     def OfClass(s, cls):
         if cls is FabricationPart:
             return list(s.doc._els.values())
         if cls is Level:
             return list(s.doc._levels)
+        if cls is IndependentTag:
+            return list(s.doc._tags.values())
         return []
+    def OfCategory(s, cat): s._cat = cat; return s
+    def WhereElementIsElementType(s): return s
+    def FirstElementId(s):
+        return TAG_TYPE_ID if s._cat is BuiltInCategory.OST_FabricationPipeworkTags else ElementId.InvalidElementId
 
 
 Button.__deepcopy__ = lambda s, memo: s
