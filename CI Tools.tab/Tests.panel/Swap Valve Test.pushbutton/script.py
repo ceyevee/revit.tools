@@ -14,7 +14,7 @@ from System.Collections.Generic import List
 from pyrevit import revit, DB, forms, script
 
 TITLE = "Swap Valve Test"
-TEST_BUILD = "test 2"
+TEST_BUILD = "test 3"
 
 # ---- What to test -----------------------------------------------------------
 # Services in Chris's config (names as Revit lists them). Missing ones are reported and skipped.
@@ -38,7 +38,7 @@ SWAP_KINDS = ["same", "ends", "cross"]
 VALVE_WORD = "valve"            # same rule as Swap Valve: palette or button name contains this
 REDUCER_WORDS = ["concentric reducer", "reducing coupling", "reducer"]   # preferred first
 NOT_REDUCER = ["tee", "elbow", "ell", "wye", "closet", " 90", " 45", "bush", "eccentric"]
-MAX_VALVE_PROBES = 80           # buttons tried per service and size when looking for valves
+MAX_VALVE_PROBES = 150          # buttons tried per service and size when looking for valves
 SIZE_TOL_FT = 0.002
 GAP_TOL_FT = 0.002
 SWAP_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
@@ -445,24 +445,32 @@ def straight_for(service, d):
     return _straights[key]
 
 
-def chain_from(conn):
-    """Walk outward from a connector through joints/couplings/welds.
-    Returns (joints passed, first other part or None)."""
-    joints = []
+def is_straight(part):
+    try:
+        return isinstance(part.Location, DB.LocationCurve)
+    except Exception:
+        return False
+
+
+def chain_from(conn, stop_ids):
+    """Walk outward from a connector through in-line two-ended parts (joints, couplings, bolt sets,
+    gaskets, flange adapters...) until a straight pipe, a part in stop_ids, a branch or an open end.
+    Returns (parts passed, the part it stopped at or None)."""
+    passed = []
     cur = conn
-    for _ in range(12):
+    for _ in range(20):
         pr = partner(cur)
         if pr is None:
-            return joints, None
+            return passed, None
         owner, ref = pr
-        if not is_jointish(owner):
-            return joints, owner
-        joints.append(owner)
+        if id_value(owner.Id) in stop_ids or is_straight(owner):
+            return passed, owner
         others = [c for c in get_connectors(owner) if c.Id != ref.Id]
-        if not others:
-            return joints, None
+        if len(others) != 1:
+            return passed, owner
+        passed.append(owner)
         cur = others[0]
-    return joints, None
+    return passed, None
 
 
 def gaps(part_ids):
@@ -671,9 +679,12 @@ def run_case(case):
 
         conns = get_connectors(new)
         sides = []
+        stop_ids = set([id_value(built["pipe1"]), id_value(built["pipe2"])])
+        if built["reducer"] is not None:
+            stop_ids.add(id_value(built["reducer"]))
         for c in conns:
-            joints, end = chain_from(c)
-            sides.append({"joints": [describe(x) for x in joints],
+            joints, end = chain_from(c, stop_ids)
+            sides.append({"between": [describe(x) for x in joints],
                           "end": describe(end) if end is not None else None,
                           "end_id": id_value(end.Id) if end is not None else None})
         res["new_sides"] = sides
@@ -886,7 +897,7 @@ for r in results:
         L.extend(u"    " + x for x in r["built"])
     if r.get("new_sides"):
         for i, s in enumerate(r["new_sides"]):
-            L.append(u"  new valve side {}: joints {} -> {}".format(i + 1, s["joints"], s["end"]))
+            L.append(u"  new valve side {}: {} -> {}".format(i + 1, s["between"], s["end"]))
     if r.get("log"):
         L.append(u"  build log: " + u"; ".join(r["log"]))
     if r.get("revit_messages"):
