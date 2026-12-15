@@ -1,0 +1,2 @@
+title: Pin Ends
+tooltip: Pins the first non-joint element on each side of the selection, looking through joints and couplings. The selected elements and joints are not pinned

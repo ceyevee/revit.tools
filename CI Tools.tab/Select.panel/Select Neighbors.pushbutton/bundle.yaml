@@ -1,0 +1,2 @@
+title: Select Neighbors
+tooltip: Adds the elements connected to each selected element, looking through joints and couplings to the next pipe or fitting
