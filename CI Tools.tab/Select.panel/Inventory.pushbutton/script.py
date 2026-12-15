@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 __title__ = "Inventory"
-__doc__ = ("Writes a report of every loaded fabrication service, what is in your model (by service "
-           "and eM_Service Type, with connector types), and optionally a probe of palette buttons "
-           "that match words you type (nothing is left in the model).")
+__doc__ = ("Writes a report (.txt and .json) of every loaded fabrication service and palette button, "
+           "what is in your model, and a probe of every button except hangers: each part is placed, "
+           "read and rolled back, so nothing is left in the model. Shows a progress bar; Cancel keeps "
+           "what was probed so far.")
 
 import os
+import json
+import time
 import datetime
 from collections import defaultdict
 from System.Collections.Generic import List
@@ -12,7 +15,6 @@ from pyrevit import revit, DB, forms, script
 
 TITLE = "Inventory"
 JOINT_PARAM = "eM_Service Type"
-MAX_PROBE = 200
 
 uidoc = revit.uidoc
 doc = revit.doc
@@ -92,16 +94,6 @@ def dim_names(part):
         return []
 
 
-keywords = forms.ask_for_string(
-    default="",
-    prompt="Leave blank and click OK for a read-only inventory (recommended).\n"
-           "Optional: words to probe palette buttons (e.g. valve, coupling, flange).\n"
-           "A probe places sample parts and rolls them back, so nothing is kept.",
-    title=TITLE)
-if keywords is None:
-    script.exit()
-words = [w.strip().lower() for w in keywords.split(",") if w.strip()]
-
 lines = []
 add = lines.append
 add(u"SERVICE INVENTORY  {}".format(datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
@@ -110,6 +102,7 @@ add(u"")
 
 # ---- 1. services, palettes, buttons ------------------------------------------------
 service_names = {}
+services_json = []
 buttons = []   # (service name, palette name, button)
 add(u"=== 1. LOADED SERVICES ===")
 for service in config.GetAllLoadedServices():
@@ -130,10 +123,29 @@ for service in config.GetAllLoadedServices():
         palette_lines.append(u"    palette '{}': {} buttons".format(gname, n))
         for b in range(n):
             try:
-                buttons.append((sname, gname, service.GetButton(g, b)))
+                button = service.GetButton(g, b)
             except Exception:
-                pass
-    add(u"service '{}' (id {}): {} palettes, {} buttons".format(sname, service.ServiceId, pcount, total))
+                continue
+            buttons.append((sname, gname, button))
+            flags = []
+            if button.IsAHanger:
+                flags.append(u"hanger")
+            if button.IsExcluded:
+                flags.append(u"excluded")
+            if button.IsStraight:
+                flags.append(u"straight")
+            palette_lines.append(u"        {}{}  ({} size conditions)".format(
+                button.Name, u" [" + u", ".join(flags) + u"]" if flags else u"", button.ConditionCount))
+    abbr = sysname = u""
+    try:
+        abbr = service.Abbreviation or u""
+        sysname = service.FabricationSystemName or u""
+    except Exception:
+        pass
+    add(u"service '{}' (id {}, abbreviation '{}', system '{}'): {} palettes, {} buttons".format(
+        sname, service.ServiceId, abbr, sysname, pcount, total))
+    services_json.append({"name": sname, "id": service.ServiceId, "abbreviation": abbr,
+                          "system": sysname, "palettes": [pname(g) for g in range(pcount)]})
     lines.extend(palette_lines)
 add(u"")
 
@@ -166,44 +178,143 @@ for key in sorted(counts.keys()):
         add(u"    {} x  connectors: {}".format(n, labels))
 add(u"")
 
-# ---- 3. probe buttons (created and rolled back) ----------------------------------------
-if words:
-    add(u"=== 3. BUTTON PROBE (words: {}) ===".format(", ".join(words)))
-    chosen = [b for b in buttons
-              if any(w in (b[1] + u" " + b[2].Name).lower() for w in words)
-              and not b[2].IsAHanger]
-    add(u"{} matching buttons{}".format(len(chosen),
-                                         "" if len(chosen) <= MAX_PROBE else
-                                         " (probing the first {})".format(MAX_PROBE)))
-    chosen = chosen[:MAX_PROBE]
-    level_id = DB.ElementId.InvalidElementId
+# ---- 3. probe every button (size condition 0; hangers and excluded skipped) --------------
+def safe(getter, default=None):
     try:
-        level_id = doc.ActiveView.GenLevel.Id
+        v = getter()
+        return default if v is None else v
     except Exception:
-        try:
-            lv = list(DB.FilteredElementCollector(doc).OfClass(DB.Level))[0]
-            level_id = lv.Id
-        except Exception:
-            pass
-    t = DB.Transaction(doc, "Inventory probe (rolled back)")
-    t.Start()
+        return default
+
+
+def config_name(fn, value):
+    """Name lookup on the fabrication config, e.g. config.GetMaterialName(part.Material)."""
     try:
-        for sname, gname, button in chosen:
+        return u(fn(value))
+    except Exception:
+        return None
+
+
+def ancillaries(part):
+    out = []
+    for a in safe(lambda: list(part.GetPartAncillaryUsage()), []):
+        aid = safe(lambda: a.AncillaryId)
+        out.append({"name": config_name(config.GetAncillaryName, aid) if aid is not None else None,
+                    "type": u(safe(lambda: a.Type, u"")),
+                    "usage": u(safe(lambda: a.UsageType, u"")),
+                    "quantity": safe(lambda: a.Quantity),
+                    "product_code": safe(lambda: a.ProductCode)})
+    return out
+
+
+def product_list(part):
+    if not safe(lambda: part.IsProductList, False):
+        return []
+    n = safe(lambda: part.GetProductListEntryCount(), 0)
+    return [u(safe(lambda i=i: part.GetProductListEntryName(i), u"?")) for i in range(n)]
+
+
+def read_part(part):
+    conns = get_connectors(part)
+    return {
+        "em_service_type": param_text(part, JOINT_PARAM),
+        "service_type": config_name(config.GetServiceTypeName, safe(lambda: part.ServiceType)),
+        "shape": loc_kind(part),
+        "connectors": [conn_label(c) for c in conns],
+        "product_name": u(safe(lambda: part.ProductName, u"")),
+        "product_description": u(safe(lambda: part.ProductLongDescription, u"")),
+        "alias": u(safe(lambda: part.Alias, u"")),
+        "cid": safe(lambda: part.ItemCustomId),
+        "size": u(safe(lambda: part.Size, u"")),
+        "material": config_name(config.GetMaterialName, safe(lambda: part.Material)),
+        "specification": config_name(config.GetSpecificationName, safe(lambda: part.Specification)),
+        "insulation_specification": config_name(config.GetInsulationSpecificationName,
+                                                safe(lambda: part.InsulationSpecification)),
+        "ancillaries": ancillaries(part),
+        "product_list_sizes": product_list(part),
+        "dimensions": dim_names(part),
+    }
+
+
+targets = [b for b in buttons if not b[2].IsAHanger and not b[2].IsExcluded]
+add(u"=== 3. BUTTON PROBE (every button, first size condition; hangers and excluded skipped) ===")
+add(u"{} buttons to probe".format(len(targets)))
+level_id = DB.ElementId.InvalidElementId
+try:
+    level_id = doc.ActiveView.GenLevel.Id
+except Exception:
+    try:
+        level_id = list(DB.FilteredElementCollector(doc).OfClass(DB.Level))[0].Id
+    except Exception:
+        pass
+
+probes_json = []
+summary_types = defaultdict(lambda: defaultdict(int))   # service -> eM_Service Type -> count
+summary_conns = defaultdict(lambda: defaultdict(int))   # service -> connector type -> count
+probed = failed = 0
+cancelled = False
+started = time.time()
+t = DB.Transaction(doc, "Inventory probe (rolled back)")
+t.Start()
+try:
+    with forms.ProgressBar(title="Inventory probe {value} of {max_value}", cancellable=True) as pb:
+        for i, (sname, gname, button) in enumerate(targets):
+            if pb.cancelled:
+                cancelled = True
+                break
+            pb.update_progress(i + 1, len(targets))
+            rec = {"service": sname, "palette": gname, "button": button.Name}
+            st = DB.SubTransaction(doc)
+            st.Start()
             try:
-                cond = 0
-                part = DB.FabricationPart.Create(doc, button, cond, level_id)
-                conns = get_connectors(part)
-                add(u"[{} > {} > {}]  {}: {}  | shape: {}  | {} connectors".format(
-                    sname, gname, button.Name, JOINT_PARAM, param_text(part, JOINT_PARAM),
-                    loc_kind(part), len(conns)))
-                add(u"    connector types: {}".format(u" | ".join([conn_label(c) for c in conns])))
-                add(u"    dimensions: {}".format(u", ".join(dim_names(part))))
+                part = DB.FabricationPart.Create(doc, button, 0, level_id)
+                rec.update(read_part(part))
+                probed += 1
             except Exception as ex:
-                add(u"[{} > {} > {}]  could not create: {}".format(
-                    sname, gname, button.Name, u(ex).strip().split("\n")[0]))
-    finally:
-        t.RollBack()
-    add(u"")
+                rec["error"] = u(ex).strip().split("\n")[0]
+                failed += 1
+            finally:
+                st.RollBack()
+            probes_json.append(rec)
+finally:
+    t.RollBack()
+
+for rec in probes_json:
+    head = u"[{} > {} > {}]".format(rec["service"], rec["palette"], rec["button"])
+    if "error" in rec:
+        add(u"{}  could not create: {}".format(head, rec["error"]))
+        continue
+    stype = rec["em_service_type"] or u"(none)"
+    add(u"{}  {}: {}  | service type: {}  | shape: {}  | {} connectors".format(
+        head, JOINT_PARAM, stype, rec["service_type"], rec["shape"], len(rec["connectors"])))
+    add(u"    connector types: {}".format(u" | ".join(rec["connectors"])))
+    add(u"    product: {}  | alias: {}  | CID: {}  | size: {}".format(
+        rec["product_description"] or rec["product_name"], rec["alias"], rec["cid"], rec["size"]))
+    add(u"    material: {}  | specification: {}  | insulation spec: {}".format(
+        rec["material"], rec["specification"], rec["insulation_specification"]))
+    if rec["ancillaries"]:
+        add(u"    ancillaries: {}".format(u", ".join(
+            u"{} x{}".format(a["name"], a["quantity"]) for a in rec["ancillaries"])))
+    if rec["product_list_sizes"]:
+        add(u"    product list sizes ({}): {}".format(
+            len(rec["product_list_sizes"]), u", ".join(rec["product_list_sizes"])))
+    add(u"    dimensions: {}".format(u", ".join(rec["dimensions"])))
+    summary_types[rec["service"]][stype] += 1
+    for lab in rec["connectors"]:
+        summary_conns[rec["service"]][lab] += 1
+add(u"{} probed, {} could not be created, {:.0f} s{}".format(
+    probed, failed, time.time() - started, u"  (CANCELLED: partial results)" if cancelled else u""))
+add(u"")
+
+# ---- 4. summary per service -------------------------------------------------------------
+add(u"=== 4. SUMMARY PER SERVICE (from the probe) ===")
+for sname in sorted(summary_types.keys()):
+    add(u"service '{}'".format(sname))
+    add(u"    {}: {}".format(JOINT_PARAM, u", ".join(
+        u"{} x{}".format(k, v) for k, v in sorted(summary_types[sname].items()))))
+    add(u"    connector types: {}".format(u", ".join(
+        u"{} x{}".format(k, v) for k, v in sorted(summary_conns[sname].items(), key=lambda kv: -kv[1]))))
+add(u"")
 
 folder = os.path.join(os.path.expanduser("~"), "Documents", "CI Tools Snapshots")
 if not os.path.isdir(folder):
@@ -216,6 +327,16 @@ try:
 finally:
     f.close()
 
+json_path = path[:-4] + ".json"
+f = open(json_path, "wb")
+try:
+    f.write(json.dumps({"revit": doc.Application.VersionNumber, "model": doc.Title,
+                        "cancelled": cancelled, "services": services_json, "probes": probes_json},
+                       indent=1, ensure_ascii=False).encode("utf-8"))
+finally:
+    f.close()
+
 output.print_md("### Inventory saved")
 output.print_md("`{}`".format(path))
-forms.alert("Saved the inventory to:\n{}\n\nSend me the file.".format(path), title=TITLE)
+output.print_md("`{}`".format(json_path))
+forms.alert("Saved the inventory to:\n{}\n{}\n\nSend me both files.".format(path, json_path), title=TITLE)

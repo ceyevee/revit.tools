@@ -1,3 +1,3 @@
 title: Inventory
-tooltip: Writes a read-only report of loaded fabrication services and the fabrication parts in this model (by service and eM_Service Type) to Documents\CI Tools Snapshots.
+tooltip: Report of every loaded fabrication service and palette button, the parts in this model, and a probe of every button except hangers (placed and rolled back, nothing kept). Saves a .txt and .json to Documents\CI Tools Snapshots.
 author: CI Tools
