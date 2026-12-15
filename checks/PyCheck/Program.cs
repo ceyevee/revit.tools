@@ -6,13 +6,52 @@ using Microsoft.Scripting;
 using Microsoft.Scripting.Hosting;
 
 return args.Length > 0 && args[0] == "syntax" ? Syntax(args[1..])
+     : args.Length > 1 && args[0] == "run" ? Run(args[1], args[2..])
      : args.Length > 2 && args[0] == "api-dump" ? ApiDump(args[1..^1], args[^1])
      : Usage();
 
 static int Usage()
 {
-    Console.Error.WriteLine("usage: PyCheck syntax <file.py>... | PyCheck api-dump <dll>... <out.json>");
+    Console.Error.WriteLine("usage: PyCheck syntax <file.py>... | PyCheck api-dump <dll>... <out.json> | PyCheck run <file.py> [args]");
     return 2;
+}
+
+// Run a script on IronPython 2.7.12 with its standard library, like pyRevit does. The script's folder
+// and IRONPYTHONPATH (os.pathsep-separated) are on sys.path. Returns the script's exit code.
+static int Run(string file, string[] rest)
+{
+    var engine = IronPython.Hosting.Python.CreateEngine();
+    var paths = engine.GetSearchPaths().ToList();
+    paths.Add(Path.Combine(AppContext.BaseDirectory, "Lib"));
+    paths.Add(Path.GetDirectoryName(Path.GetFullPath(file))!);
+    foreach (var p in (Environment.GetEnvironmentVariable("IRONPYTHONPATH") ?? "").Split(Path.PathSeparator))
+        if (p.Length > 0) paths.Add(p);
+    engine.SetSearchPaths(paths);
+    var sysScope = IronPython.Hosting.Python.GetSysModule(engine);
+    var argv = new IronPython.Runtime.List();
+    argv.append(file);
+    foreach (var a in rest) argv.append(a);
+    sysScope.SetVariable("argv", argv);
+    var scope = engine.CreateScope();
+    scope.SetVariable("__name__", "__main__");
+    scope.SetVariable("__file__", Path.GetFullPath(file));
+    try
+    {
+        engine.CreateScriptSourceFromFile(file, System.Text.Encoding.UTF8, SourceCodeKind.File).Execute(scope);
+        return 0;
+    }
+    catch (IronPython.Runtime.Exceptions.SystemExitException ex)
+    {
+        object? otherCode;
+        var code = ex.GetExitCode(out otherCode);
+        if (otherCode != null) Console.WriteLine(otherCode);
+        return code;
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine(engine.GetService<ExceptionOperations>().FormatException(ex));
+        return 1;
+    }
 }
 
 // Compile (not run) each script with IronPython 2.7, the engine pyRevit uses by default.

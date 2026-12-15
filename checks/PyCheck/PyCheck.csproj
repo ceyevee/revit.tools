@@ -3,6 +3,7 @@
     Helper for the cloud checks. Never loaded by Revit.
       syntax <file.py>...        compile each script with IronPython 2.7.12 (pyRevit's default engine)
       api-dump <dll>... <out>    write every public type and member name in the Revit API DLLs to JSON
+      run <file.py> [args]       run a script on IronPython 2.7.12 + its standard library (IRONPYTHONPATH adds paths)
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -14,5 +15,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="IronPython" Version="2.7.12" />
+    <PackageReference Include="IronPython.StdLib" Version="2.7.12" />
   </ItemGroup>
 </Project>

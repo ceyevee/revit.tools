@@ -33,7 +33,9 @@ The repo root IS the extension folder: pyRevit clones it into
 - `checks/`: cloud checks. `PyCheck` (C#) compiles scripts with IronPython 2.7.12 and dumps Revit API names
   from the Nice3point reference packages. `check_api.py` checks every `DB.X.Y` against each Revit version.
 - `checks/sim/`: a small fab simulator (fake pyrevit + Revit API) that runs the Swap Valve Test button end to end.
-  It is NOT Revit: it catches script errors and logic slips. Real results come from Chris running the button.
+  It is NOT Revit: it catches script errors and logic slips. run_all.sh runs it on IronPython 2.7.12 (via
+  `PyCheck run`, with the real .NET System namespace, like pyRevit) and on CPython 3 (`checks/sim/cpython`
+  holds a fake System module for that). Real results come from Chris running the button.
 - Before any handoff to Chris: model every part chain from his latest real reports in `checks/sim/fabsim.py`
   (RULES, valves, reducers) and confirm the simulator reproduces any failure he saw. Each round trip costs him
   a pyRevit Update plus a Revit run, so catch test-side bugs here.

@@ -1,10 +1,18 @@
-import types, fabsim as F
+from __future__ import print_function
+import types
+import fabsim as F
+
+
+class _NS(object):
+    def __init__(s, **kw):
+        s.__dict__.update(kw)
+
 
 DB = types.ModuleType("DB")
 for k in dir(F):
     if not k.startswith("_"):
         setattr(DB, k, getattr(F, k))
-DB.Fabrication = types.SimpleNamespace()
+DB.Fabrication = _NS()
 
 _doc = F.Doc()
 
@@ -30,7 +38,7 @@ class _RevitTxn(object):
         return False
 
 
-revit = types.SimpleNamespace(doc=_doc, uidoc=_UIDoc(), Transaction=_RevitTxn)
+revit = _NS(doc=_doc, uidoc=_UIDoc(), Transaction=_RevitTxn)
 
 ALERTS = []
 
@@ -58,9 +66,9 @@ class _WPF(object):
     def __init__(s, *a, **k): raise Exception("sim: no WPF")
 
 
-forms = types.SimpleNamespace(alert=_alert, toast=lambda *a, **k: None, ProgressBar=_PB,
+forms = _NS(alert=_alert, toast=lambda *a, **k: None, ProgressBar=_PB,
                               SelectFromList=_SFL, WPFWindow=_WPF,
-                              CommandSwitchWindow=types.SimpleNamespace(show=lambda *a, **k: "Done"))
+                              CommandSwitchWindow=_NS(show=lambda *a, **k: "Done"))
 
 
 class _Out(object):
@@ -71,4 +79,4 @@ def _exit():
     raise SystemExit("script.exit()")
 
 
-script = types.SimpleNamespace(get_output=lambda: _Out(), exit=_exit)
+script = _NS(get_output=lambda: _Out(), exit=_exit)
