@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Helper for the cloud checks. Never loaded by Revit.
+      syntax <file.py>...        compile each script with IronPython 2.7.12 (pyRevit's default engine)
+      api-dump <dll>... <out>    write every public type and member name in the Revit API DLLs to JSON
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RollForward>Major</RollForward>
+    <NoWarn>NU1701</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="IronPython" Version="2.7.12" />
+  </ItemGroup>
+</Project>
