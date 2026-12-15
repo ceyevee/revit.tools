@@ -122,7 +122,7 @@ class Dim(object):
 
 class FabricationPart(object):
     def __init__(s, doc, button, d):
-        s.Id = ElementId(doc._next()); s.Pinned = False; s._btn = button
+        s._id = ElementId(doc._next()); s._deleted = False; s.Pinned = False; s._btn = button
         s.ServiceId = button.ServiceId; s.ServiceName = button._service.Name
         s.ServiceAbbreviation = button._service.Abbreviation
         s.ProductLongDescription = button.Name; s.Name = button.Name
@@ -154,6 +154,12 @@ class FabricationPart(object):
                 s._params[n] = Param(n, StorageType.String, None)
         doc._els[s.Id.Value] = s
     # --- read
+    @property
+    def Id(s):
+        if s._deleted:
+            raise Exception("The referenced object is not valid, possibly because it has been "
+                            "deleted from the database, or its creation was undone.")
+        return s._id
     @property
     def ConnectorManager(s): return ConnMgr(s._conns)
     @property
@@ -431,6 +437,7 @@ class Doc(object):
         for k, (pinned, conns, params) in snap["data"].items():
             e = s._els[k]
             e.Pinned = pinned
+            e._deleted = False
             for c, o, z, r, refs in conns:
                 c.Origin, c._z, c.Radius, c.refs = o, z, r, list(refs)
             for n, v in params.items():
@@ -446,6 +453,7 @@ class Doc(object):
         for i in list(ids):
             p = s._els.pop(i.Value, None)
             if p is None: continue
+            p._deleted = True
             for c in p._conns:
                 for o in list(c.refs): c.DisconnectFrom(o)
     def Regenerate(s): pass
