@@ -14,7 +14,7 @@ from System.Collections.Generic import List
 from pyrevit import revit, DB, forms, script
 
 TITLE = "Swap Valve Test"
-TEST_BUILD = "test 1"
+TEST_BUILD = "test 2"
 
 # ---- What to test -----------------------------------------------------------
 # Services in Chris's config (names as Revit lists them). Missing ones are reported and skipped.
@@ -643,7 +643,7 @@ def run_case(case):
 
         # swap
         tgt = case["target"]
-        ns, T = run_swap(old.Id, tgt[0], tgt[1], tgt[2])
+        ns, T = run_swap(built["valve"], tgt[0], tgt[1], tgt[2])
         res["swap_picks"] = T.get("picks")
         res["swap_message"] = T.get("final") or T.get("report_status")
         res["swap_alerts"] = T.get("alerts")
@@ -655,7 +655,7 @@ def run_case(case):
               ns.get("result_msg", u""))
 
         # checks
-        check("old valve removed", doc.GetElement(old.Id) is None)
+        check("old valve removed", doc.GetElement(built["valve"]) is None)
         cur = ns.get("cur") or {}
         new = doc.GetElement(cur["part"].Id) if cur.get("part") is not None else None
         if not check("new valve placed", new is not None):
