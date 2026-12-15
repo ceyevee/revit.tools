@@ -130,8 +130,6 @@ for service in config.GetAllLoadedServices():
             flags = []
             if button.IsAHanger:
                 flags.append(u"hanger")
-            if button.IsExcluded:
-                flags.append(u"excluded")
             if button.IsStraight:
                 flags.append(u"straight")
             palette_lines.append(u"        {}{}  ({} size conditions)".format(
@@ -236,8 +234,9 @@ def read_part(part):
     }
 
 
-targets = [b for b in buttons if not b[2].IsAHanger and not b[2].IsExcluded]
-add(u"=== 3. BUTTON PROBE (every button, first size condition; hangers and excluded skipped) ===")
+# IsExcluded is not used to filter: on Chris's config it is True for every button, even ones he uses.
+targets = [b for b in buttons if not b[2].IsAHanger]
+add(u"=== 3. BUTTON PROBE (every button except hangers, first size condition) ===")
 add(u"{} buttons to probe".format(len(targets)))
 level_id = DB.ElementId.InvalidElementId
 try:
