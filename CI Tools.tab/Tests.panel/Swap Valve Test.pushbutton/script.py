@@ -3,7 +3,7 @@ __title__ = "Swap Valve\nTest"
 __doc__ = ("Builds short test runs (pipe-valve-pipe, a valve with a plug on a tee branch, a batch of valves) in "
            "the common services, runs the real Swap Valve button on them, checks the result, and writes a "
            "pass/fail report. Every case is undone when it finishes, so nothing is left in the model. "
-           "Click: quick test (about 10 cases). Shift+click: every case.")
+           "Click: quick test (about 11 cases). Shift+click: every case.")
 
 import os
 import io
@@ -40,6 +40,7 @@ SWAP_KINDS = ["same", "ends", "cross"]
 #   plug     - a valve on a tee branch with a plug (or cap) on its other end (a drain/vent)
 #   rotation - the valve is turned about the pipe first; the new valve must match it
 #   batch    - several valves swapped in one click, plus one of another system that must be skipped
+#   loop     - one valve swapped, then the others clicked one by one (keep-swapping step)
 PLUG_SIZE_IN = 1.0
 PLUG_WORDS = ["plug", "cap"]            # preferred first
 TEE_NOT = ["reduc", "wye", "lateral", "cross", "tap", "olet", "saddle"]
@@ -47,6 +48,7 @@ ROTATIONS_FULL = [0, 45, 90, 180]
 ROTATION_QUICK = 90
 BATCH_SIZES_FULL = [5, 20]
 BATCH_SIZE_QUICK = 3
+LOOP_SIZE = 3                           # keep-swapping: 1 selected + clicks (+ 1 other-system click)
 VALVE_WORD = "valve"            # same rule as Swap Valve: palette or button name contains this
 REDUCER_WORDS = ["concentric reducer", "reducing coupling", "reducer"]   # preferred first
 NOT_REDUCER = ["tee", "elbow", "ell", "wye", "closet", " 90", " 45", "bush", "eccentric"]
@@ -644,7 +646,7 @@ def _exec_swap(ns):
     exec(SWAP_CODE, ns)
 
 
-def run_swap(valve_ids, target_service, target_palette, target_btn, extra_ids=()):
+def run_swap(valve_ids, target_service, target_palette, target_btn, extra_ids=(), loop_ids=()):
     """Runs the real Swap Valve script on these valves (and extra selected elements), answering
     its prompts: picks the target valve from the list, lets it choose the side itself."""
     picks = []
@@ -659,7 +661,7 @@ def run_swap(valve_ids, target_service, target_palette, target_btn, extra_ids=()
         picks.append(u"(no matching entry)")
         return None
 
-    T = {"select": select, "alerts": []}
+    T = {"select": select, "alerts": [], "loop_ids": [id_value(x) for x in loop_ids]}
     ids = list(valve_ids) + list(extra_ids)
     uidoc.Selection.SetElementIds(List[DB.ElementId](ids))
     ns = {"__name__": "__main__", "__file__": SWAP_SCRIPT, "__ci_test__": T}
@@ -1038,7 +1040,11 @@ def run_batch_case(case):
         p1_far = [get_connectors(doc.GetElement(b["pipe1"]))[0].Origin for b in runs]
         tgt = case["target"]
         started_ = time.time()
-        ns, T = run_swap([b["valve"] for b in runs], tgt[0], tgt[1], tgt[2], extra_ids=[runs[0]["pipe1"]])
+        if case.get("loop"):
+            # one valve selected, the rest "clicked" one by one in the keep-swapping step
+            ns, T = run_swap([runs[0]["valve"]], tgt[0], tgt[1], tgt[2], loop_ids=[b["valve"] for b in runs[1:]])
+        else:
+            ns, T = run_swap([b["valve"] for b in runs], tgt[0], tgt[1], tgt[2], extra_ids=[runs[0]["pipe1"]])
         res["seconds"] = round(time.time() - started_, 1)
         res["swap_message"] = T.get("final")
         res["swap_log"] = swap_log(T)
@@ -1058,8 +1064,14 @@ def run_batch_case(case):
                 u"; ".join(u"{}: {}".format(x["old_id"], x["reason"]) for x in skipped)))
             C.safe("the skipped valve is selected afterwards", lambda: (
                 [id_value(x) for x in uidoc.Selection.GetElementIds()] == [id_value(last["valve"])], u""))
-        C.safe("the selected pipe was ignored", lambda: (
-            u"Ignored 1 selected" in u(T.get("final") or u""), u(T.get("final") or u"")[:200]))
+        if case.get("loop"):
+            C.safe("every clicked valve was taken", lambda: (
+                T.get("looped") == len(runs) - 1, u"clicks taken: {} of {}".format(T.get("looped"), len(runs) - 1)))
+            C.safe("the first swap was confirmed before the clicks", lambda: (
+                bool(T.get("shown")) and u(T["shown"][0]).startswith(u"Placed:"), u(T.get("shown"))[:200]))
+        else:
+            C.safe("the selected pipe was ignored", lambda: (
+                u"Ignored 1 selected" in u(T.get("final") or u""), u(T.get("final") or u"")[:200]))
         by_old = dict((r["old_id"], r) for r in results)
         bad = []
         for k, b in enumerate(runs[:n_swap]):
@@ -1315,7 +1327,7 @@ def make_rotation_case(service, size_in, sp, deg):
                 service.Name, size_in, deg, sp["orig"][1].Name)}
 
 
-def make_batch_case(n, plans):
+def make_batch_case(n, plans, loop=False):
     """n runs over the services of the system with the most services here, at alternating sizes,
     plus one run of another system (must be skipped). plans: [(service, size_in, size plan)]."""
     by_sys = {}
@@ -1345,10 +1357,10 @@ def make_batch_case(n, plans):
     if skip_last:
         service, size_in, sp = others[0]
         runs.append({"service": service, "straight": sp["straight"], "orig": sp["orig"], "d": size_in / 12.0})
-    return {"kind": "batch", "runs": runs, "skip_last": skip_last, "service": tservice,
+    return {"kind": "batch", "runs": runs, "skip_last": skip_last, "service": tservice, "loop": loop,
             "target": (tservice.Name, cand[0], cand[1]),
-            "name": u"batch of {} ({}, sizes {} in){}: -> {}".format(
-                n, home_sys, u"/".join(u(z) for z in ok_sizes),
+            "name": u"{} of {} ({}, sizes {} in){}: -> {}".format(
+                u"keep-swapping clicks" if loop else u"batch", n, home_sys, u"/".join(u(z) for z in ok_sizes),
                 u" + 1 {} valve to skip".format(system_of(others[0][0].Name)) if skip_last else u"",
                 cand[1].Name)}
 
@@ -1386,6 +1398,9 @@ def add_new_cases(plans):
         c = make_batch_case(n, plans)
         if c is not None:
             cases.append(c)
+    c = make_batch_case(LOOP_SIZE, plans, loop=True)
+    if c is not None:
+        cases.append(c)
 
 
 def plan_cases(pb):

@@ -46,13 +46,15 @@ The repo root IS the extension folder: pyRevit clones it into
   tested by `checks/sim/test_picker.py` on both engines. Keep Revit and WPF code out of `lib/` modules that tests import.
 - `checks/check_xaml.py`: inline WPF windows (`NAME_XAML = u"""..."""`) must be well-formed and every handler must exist.
 - Swap Valve build 21 (2026-12-15): one valve = interactive (side click unless one side is a free plug/cap, rotate/flip
-  window pre-matched); many valves = batch, one undo, auto side (never the free side; fixed beats pipe), skips roll back
+  window pre-matched), then a keep-swapping step: click the next valves (same system only, Esc stops), each automatic
+  with its own undo; many valves = batch, one undo, auto side (never the free side; fixed beats pipe), skips roll back
   per valve and leave the skipped valves selected. Report file only when something fails or is skipped.
   Shift+click = last valve again (recent list in `%APPDATA%\CI Tools\SwapValve recent.json`), Ctrl+click = old list.
   Test mode never touches the recent file. Results come back to the test button in `__ci_test__["results"/"skipped"]`.
 - Swap Valve Test cases (test 5): same/ends/cross/reducer, plus plug and cap on a tee branch, rotation 0/45/90/180,
   batches (quick: 3, full: 5 and 20) with one other-system valve to skip and a pipe to ignore, and a tag check on every
-  single case when the model has a fab pipework tag type. Sim counts: quick 10, full 68.
+  single case when the model has a fab pipework tag type, and a keep-swapping case (1 selected, the rest clicked via
+  `__ci_test__["loop_ids"]`). Sim counts: quick 11, full 69.
 - Revit facts still unverified (the test reports them): whether `FabricationPart.GetTransform` shows a turn about the
   pipe ("the test could turn the old valve"), and the sign of `RotateConnectedPartByConnector` (Swap Valve measures
   and corrects it, so either sign works).

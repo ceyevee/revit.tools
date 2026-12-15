@@ -2,7 +2,8 @@
 __title__ = "Swap\nValve"
 __doc__ = ("Select the OLD valve (or many valves), then click. Pick the new valve once: it replaces each "
            "old one at the same size and rotation, keeps the PMI values and tags, and connects both "
-           "sides (a straight pipe is stretched; a plug or cap is slid onto the new valve). One undo step.\n"
+           "sides (a straight pipe is stretched; a plug or cap is slid onto the new valve). After one valve, "
+           "click the next valves to keep swapping (Esc stops).\n"
            "Shift+click: use the last valve again, no window. Ctrl+click: the old full list.")
 
 from System.Collections.Generic import List
@@ -1931,47 +1932,136 @@ picked_label = entry.label
 
 results, skipped = [], []
 new_ids = []
+
+
+def swap_and_record(v, interactive, check_system):
+    """Swap one valve and file the outcome in results or skipped."""
+    old_id = id_value(v.Id)
+    old = get_element(old_id)
+    rec = {"old_id": old_id, "old": describe(v), "status": "skipped", "reason": "", "log": [],
+           "notes": [], "pmi_failed": [], "pmi_copied": [], "side": "", "before": []}
+    if old is None:
+        rec["reason"] = "it no longer exists (an earlier swap replaced it)."
+        skipped.append(rec)
+        return rec
+    if check_system and entry.system and vp.system_of(getattr(old, "ServiceName", "")) not in ("", entry.system):
+        rec["reason"] = "it's on {}, and the new valve is {}.".format(vp.system_of(old.ServiceName), entry.system)
+        skipped.append(rec)
+        return rec
+    try:
+        r = swap_one(old, entry, interactive)
+        r["log"], r["notes"] = list(stretch_log), list(notes)
+        results.append(r)
+        if r["new_id"] is not None:
+            new_ids.append(r["new_id"])
+        return r
+    except Skip as sk:
+        rec["reason"] = str(sk)
+        rec["log"], rec["notes"] = list(stretch_log), list(notes)
+    except SystemExit:
+        raise
+    except Exception as ex:
+        rec["reason"] = "unexpected error: {}".format(first_line(ex))
+        rec["log"] = list(stretch_log) + traceback.format_exc().split("\n")
+        rec["notes"] = list(notes)
+    skipped.append(rec)
+    return rec
+
+
 outer = None
 if BATCH:
     outer = DB.TransactionGroup(doc, "{} ({} valves)".format(TITLE, len(valves)))
     outer.Start()
 try:
     for v in valves:
-        old_id = id_value(v.Id)
-        old = get_element(old_id)
-        rec = {"old_id": old_id, "old": describe(v), "status": "skipped", "reason": "", "log": [],
-               "notes": [], "pmi_failed": [], "pmi_copied": [], "side": "", "before": []}
-        if old is None:
-            rec["reason"] = "it no longer exists (an earlier swap in this batch replaced it)."
-            skipped.append(rec)
-            continue
-        if BATCH and entry.system and vp.system_of(getattr(old, "ServiceName", "")) not in ("", entry.system):
-            rec["reason"] = "it's on {}, and the new valve is {}.".format(
-                vp.system_of(old.ServiceName), entry.system)
-            skipped.append(rec)
-            continue
-        try:
-            r = swap_one(old, entry, not BATCH)
-            r["log"], r["notes"] = list(stretch_log), list(notes)
-            results.append(r)
-            if r["new_id"] is not None:
-                new_ids.append(r["new_id"])
-        except Skip as sk:
-            rec["reason"] = str(sk)
-            rec["log"], rec["notes"] = list(stretch_log), list(notes)
-            skipped.append(rec)
-        except SystemExit:
-            raise
-        except Exception as ex:
-            rec["reason"] = "unexpected error: {}".format(first_line(ex))
-            rec["log"] = list(stretch_log) + traceback.format_exc().split("\n")
-            rec["notes"] = list(notes)
-            skipped.append(rec)
+        swap_and_record(v, not BATCH, BATCH)
 finally:
     if outer is not None:
         try:
             if outer.HasStarted() and not outer.HasEnded():
                 outer.Assimilate()
+        except Exception:
+            pass
+
+
+def single_message(r):
+    msg = "Placed: {}".format(entry.name)
+    if r["result_ok"]:
+        msg += "\nConnected the other side. " + r["result_msg"]
+    elif r["result_ok"] is False:
+        msg += "\nDidn't connect the other side: {}\nIt's unpinned so you can finish by hand.".format(r["result_msg"])
+    elif r["result_msg"]:
+        msg += "\nNo connection made on the other side: {}".format(r["result_msg"])
+    else:
+        msg += "\nThere was no other side to connect."
+    if r["pmi_copied"] or r["pmi_failed"]:
+        msg += "\nPMI values copied ({}): {}".format(len(r["pmi_copied"]), ", ".join(r["pmi_copied"]) or "none")
+        if r["pmi_failed"]:
+            msg += "\nPMI values NOT copied: " + "; ".join(r["pmi_failed"])
+    if r["tags_made"]:
+        msg += "\nTags re-created: {}".format(r["tags_made"])
+    if r["notes"]:
+        msg += "\n\n" + "\n".join(r["notes"])
+    return msg
+
+
+def show(msg, quiet):
+    """quiet: a notification that doesn't need a click; otherwise an OK box."""
+    if _T is not None:
+        _T.setdefault("shown", []).append(msg)
+        return
+    if quiet:
+        try:
+            forms.toast(msg, title=TITLE)
+            return
+        except Exception:
+            pass
+    forms.alert(msg + "\n\n[" + BUILD + "]", title=TITLE)
+
+
+# ---- Keep swapping: after one valve, click the next ones (Esc stops) -------------------------
+class NextValveFilter(ISelectionFilter):
+    """Only fab valves of the new valve's system, and not ones this run already placed."""
+    def AllowElement(self, e):
+        try:
+            if id_value(e.Id) in new_ids or not is_fab_valve(e):
+                return False
+            sysname = vp.system_of(getattr(e, "ServiceName", ""))
+            return not entry.system or sysname in ("", entry.system)
+        except Exception:
+            return False
+
+    def AllowReference(self, r, p):
+        return False
+
+
+def pick_next(count):
+    """The next valve clicked, or None when done (Esc)."""
+    if _T is not None:
+        queue = _T.get("loop_ids") or []
+        return doc.GetElement(DB.ElementId(queue.pop(0))) if queue else None
+    try:
+        ref = uidoc.Selection.PickObject(
+            ObjectType.Element, NextValveFilter(),
+            u"Swapped {}. Click the next valve to swap to {}  (Esc when done)".format(count, entry.name))
+        return doc.GetElement(ref.ElementId)
+    except Exception:
+        return None     # Esc, or the pick was interrupted
+
+
+looped = 0
+first = results[0] if (not BATCH and results) else None
+if first is not None and first["status"] == "swapped":
+    first_trouble = bool(first["notes"] or first["pmi_failed"])
+    show(single_message(first), quiet=not first_trouble)
+    while True:
+        nxt = pick_next(len([r for r in results if r["status"] == "swapped"]))
+        if nxt is None:
+            break
+        looped += 1
+        swap_and_record(nxt, False, True)    # automatic: auto side, matched rotation; own undo step
+        try:
+            uidoc.RefreshActiveView()
         except Exception:
             pass
 
@@ -1996,56 +2086,40 @@ for r in results:
 rp = write_report(entry, results, skipped, pick_mode) if trouble else None
 
 # ---- Final message ----------------------------------------------------------------------------
-name = entry.name
-if not BATCH and results:
-    r = results[0]
-    msg = "Placed: {}".format(name)
-    if r["result_ok"]:
-        msg += "\nConnected the other side. " + r["result_msg"]
-    elif r["result_ok"] is False:
-        msg += "\nDidn't connect the other side: {}\nIt's unpinned so you can finish by hand.".format(r["result_msg"])
-    elif r["result_msg"]:
-        msg += "\nNo connection made on the other side: {}".format(r["result_msg"])
-    else:
-        msg += "\nThere was no other side to connect."
-    if r["pmi_copied"] or r["pmi_failed"]:
-        msg += "\nPMI values copied ({}): {}".format(len(r["pmi_copied"]), ", ".join(r["pmi_copied"]) or "none")
-        if r["pmi_failed"]:
-            msg += "\nPMI values NOT copied: " + "; ".join(r["pmi_failed"])
-    if r["tags_made"]:
-        msg += "\nTags re-created: {}".format(r["tags_made"])
-    if r["notes"]:
-        msg += "\n\n" + "\n".join(r["notes"])
-elif not BATCH and skipped:
-    msg = "Nothing was changed: {}".format(skipped[0]["reason"])
+msg = None
+if not BATCH and not looped:
+    if first is not None and first["status"] == "swapped":
+        msg = None                                  # already shown before the keep-swapping step
+    elif results:
+        msg = single_message(results[0])
+    elif skipped:
+        msg = "Nothing was changed: {}".format(skipped[0]["reason"])
 else:
     done = sum(1 for r in results if r["status"] == "swapped")
-    msg = "Swapped {} of {} valves to {}.".format(done, len(valves), name)
-    pm = sum(len(r["pmi_copied"]) for r in results)
-    tg_ = sum(r.get("tags_made", 0) for r in results)
-    msg += "\nPMI values copied: {}. Tags re-created: {}.".format(pm, tg_)
+    total = len(results) + len(skipped)
+    msg = "Swapped {} of {} valves to {}.".format(done, total, entry.name)
+    msg += "\nPMI values copied: {}. Tags re-created: {}.".format(
+        sum(len(r["pmi_copied"]) for r in results), sum(r.get("tags_made", 0) for r in results))
     if ignored:
         msg += "\nIgnored {} selected element(s) that aren't valves.".format(ignored)
+    if looped:
+        msg += "\nEach valve is its own undo step."
     if skipped:
         msg += "\n\nSkipped {} (left as they were, now selected):".format(len(skipped))
-        for s in skipped[:SKIP_LIST_MAX]:
-            msg += "\n- {} (id {}): {}".format(s["old"], s["old_id"], s["reason"])
+        for sk in skipped[:SKIP_LIST_MAX]:
+            msg += "\n- {} (id {}): {}".format(sk["old"], sk["old_id"], sk["reason"])
         if len(skipped) > SKIP_LIST_MAX:
             msg += "\n- ...and {} more (see the report)".format(len(skipped) - SKIP_LIST_MAX)
     issues = [r for r in results if r["notes"] or r["pmi_failed"]]
     if issues:
         msg += "\n\n{} swapped valve(s) have notes in the report.".format(len(issues))
 if rp:
-    msg += "\n\nReport saved (send it to Claude if something is off):\n" + rp
+    msg = (msg + "\n\n" if msg else "") + "Report saved (send it to Claude if something is off):\n" + rp
 
 if _T is not None:
-    _T["final"] = msg
+    _T["final"] = msg or (_T.get("shown") or [""])[-1]
     _T["results"] = results
     _T["skipped"] = skipped
-elif trouble or BATCH:
-    forms.alert(msg + "\n\n[" + BUILD + "]", title=TITLE)
-else:
-    try:
-        forms.toast(msg, title=TITLE)
-    except Exception:
-        forms.alert(msg + "\n\n[" + BUILD + "]", title=TITLE)
+    _T["looped"] = looped
+elif msg:
+    show(msg, quiet=not (trouble or BATCH or looped))
