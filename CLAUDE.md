@@ -34,7 +34,11 @@ The repo root IS the extension folder: pyRevit clones it into
   from the Nice3point reference packages. `check_api.py` checks every `DB.X.Y` against each Revit version.
 - `checks/sim/`: a small fab simulator (fake pyrevit + Revit API) that runs the Swap Valve Test button end to end.
   It is NOT Revit: it catches script errors and logic slips. Real results come from Chris running the button.
-- `CI Tools.tab/Tests.panel/Swap Valve Test`: builds pipe-valve-pipe runs, drives the real Swap Valve script
+- Before any handoff to Chris: model every part chain from his latest real reports in `checks/sim/fabsim.py`
+  (RULES, valves, reducers) and confirm the simulator reproduces any failure he saw. Each round trip costs him
+  a pyRevit Update plus a Revit run, so catch test-side bugs here.
+- `CI Tools.tab/Tests.panel/Swap Valve Test`: click = quick (one case per service, about 7), Shift+click = every
+  case. Saves its part picks to `Documents\CI Tools Snapshots\SwapValveTest plan.json` and reuses them. builds pipe-valve-pipe runs, drives the real Swap Valve script
   through its `__ci_test__` hooks, checks results, rolls everything back, writes a report.
 - Run everything: `checks/run_all.sh` (needs .NET 8 and Python 3). CI runs the same on every push and PR.
 

@@ -2,7 +2,8 @@
 __title__ = "Swap Valve\nTest"
 __doc__ = ("Builds short test runs (pipe, valve, pipe) in the common services, runs the real Swap Valve "
            "button on each valve, checks the result, and writes a pass/fail report. Every case is undone "
-           "when it finishes, so nothing is left in the model.")
+           "when it finishes, so nothing is left in the model. Click: quick test (one case per service). "
+           "Shift+click: every case.")
 
 import os
 import io
@@ -14,7 +15,7 @@ from System.Collections.Generic import List
 from pyrevit import revit, DB, forms, script
 
 TITLE = "Swap Valve Test"
-TEST_BUILD = "test 3"
+TEST_BUILD = "test 4"
 
 # ---- What to test -----------------------------------------------------------
 # Services in Chris's config (names as Revit lists them). Missing ones are reported and skipped.
@@ -600,13 +601,23 @@ def run_swap(valve_id, target_service, target_palette, target_btn):
 
 # ---- One case ---------------------------------------------------------------
 def run_case(case):
-    """Builds, swaps, checks. Everything happens inside a TransactionGroup that is rolled back."""
+    """Builds, swaps, checks. Everything happens inside a TransactionGroup that is rolled back.
+    Each check runs on its own: if one breaks, it is reported and the others still run."""
     res = {"case": case["name"], "checks": [], "log": [], "pass": False}
     chk = res["checks"]
 
     def check(name, ok, detail=u""):
         chk.append({"check": name, "ok": bool(ok), "detail": u(detail)})
         return ok
+
+    def safe_check(name, fn):
+        """fn() -> (ok, detail). An error inside fn fails this check only."""
+        try:
+            ok, detail = fn()
+        except Exception as ex:
+            ok, detail = False, u"check itself failed: {} | {}".format(
+                first_line(ex), traceback.format_exc().strip().split("\n")[-2].strip())
+        return check(name, ok, detail)
 
     del failure_log[:]
     tg = DB.TransactionGroup(doc, "Swap Valve Test case")
@@ -632,6 +643,7 @@ def run_case(case):
         p1 = doc.GetElement(built["pipe1"])
         p2 = doc.GetElement(built["pipe2"])
         res["built"] = [describe(e) for e in reachable(p1).values()]
+        res["built_chain"] = run_chain(p1)
         res["old_valve"] = describe(old)
         res["old_ends"] = [conn_label(c) for c in get_connectors(old)]
         res["em_types_after_build"] = sorted(set(u(em_type(e)) for e in reachable(p1).values()))
@@ -662,69 +674,91 @@ def run_case(case):
         check("Swap Valve reports the other side connected", ns.get("result_ok") is True,
               ns.get("result_msg", u""))
 
-        # checks
-        check("old valve removed", doc.GetElement(built["valve"]) is None)
+        # checks (each on its own)
+        safe_check("old valve removed", lambda: (doc.GetElement(built["valve"]) is None, u""))
         cur = ns.get("cur") or {}
-        new = doc.GetElement(cur["part"].Id) if cur.get("part") is not None else None
+        new = None
+        try:
+            new = doc.GetElement(cur["part"].Id) if cur.get("part") is not None else None
+        except Exception:
+            new = None
         if not check("new valve placed", new is not None):
             return res
         res["new_valve"] = describe(new)
         res["new_ends"] = [conn_label(c) for c in get_connectors(new)]
-        picked = u(ns.get("picked_label") or u"")
-        check("new valve is the one picked", picked.endswith(u" > " + tgt[2].Name),
-              u"picked: {}".format(picked))
-        check("new valve's system matches the pipe",
-              system_of(service_name(new)) == system_of(case["service"].Name),
-              u"{} vs {}".format(service_name(new), case["service"].Name))
+        res["after_chain"] = run_chain(doc.GetElement(built["pipe1"]) or new)
+
+        def c_picked():
+            picked = u(ns.get("picked_label") or u"")
+            return picked.endswith(u" > " + tgt[2].Name), u"picked: {}".format(picked)
+        safe_check("new valve is the one picked", c_picked)
+        safe_check("new valve's system matches the pipe", lambda: (
+            system_of(service_name(new)) == system_of(case["service"].Name),
+            u"{} vs {}".format(service_name(new), case["service"].Name)))
 
         conns = get_connectors(new)
-        sides = []
         stop_ids = set([id_value(built["pipe1"]), id_value(built["pipe2"])])
         if built["reducer"] is not None:
             stop_ids.add(id_value(built["reducer"]))
+        sides = []
         for c in conns:
-            joints, end = chain_from(c, stop_ids)
-            sides.append({"between": [describe(x) for x in joints],
-                          "end": describe(end) if end is not None else None,
-                          "end_id": id_value(end.Id) if end is not None else None})
+            try:
+                joints, end = chain_from(c, stop_ids)
+                sides.append({"between": [describe(x) for x in joints],
+                              "end": describe(end) if end is not None else None,
+                              "end_id": id_value(end.Id) if end is not None else None})
+            except Exception as ex:
+                sides.append({"between": [], "end": u"(couldn't walk: {})".format(first_line(ex)),
+                              "end_id": None})
         res["new_sides"] = sides
-        check("both ends of the new valve connected", all(c.IsConnected for c in conns),
-              u", ".join(u"{}: {}".format(conn_label(c), c.IsConnected) for c in conns))
-        want1 = id_value(built["pipe1"])
-        want2 = id_value(built["reducer"] if built["reducer"] is not None else built["pipe2"])
         ends = set(s["end_id"] for s in sides)
-        p1_now = doc.GetElement(built["pipe1"])
-        p2_now = doc.GetElement(built["pipe2"])
-        check("first pipe kept (same element)", p1_now is not None and want1 in ends)
-        check("other side reaches the original {}".format(
+        safe_check("both ends of the new valve connected", lambda: (
+            all(c.IsConnected for c in conns),
+            u", ".join(u"{}: {}".format(conn_label(c), c.IsConnected) for c in conns)))
+        safe_check("first pipe kept (same element)", lambda: (
+            doc.GetElement(built["pipe1"]) is not None and id_value(built["pipe1"]) in ends,
+            u"sides end at: " + u", ".join(u(s["end"]) for s in sides)))
+        want2 = id_value(built["reducer"] if built["reducer"] is not None else built["pipe2"])
+        safe_check("other side reaches the original {}".format(
             "reducer" if built["reducer"] is not None else "pipe"),
-            want2 in ends, u"sides end at: " + u", ".join(u(s["end"]) for s in sides))
-        check("second pipe kept (same element)", p2_now is not None)
-        if p1_now is not None:
-            moved = get_connectors(p1_now)[0].Origin.DistanceTo(p1_far)
-            check("first pipe's far end didn't move", moved <= GAP_TOL_FT, u"{} in".format(inch(moved)))
-        if p1_now is not None and p2_now is not None:
-            res["pipe_lengths_in"] = [inch(p1_len), inch(p1_now.CenterlineLength),
-                                      inch(p2_len), inch(p2_now.CenterlineLength)]
+            lambda: (want2 in ends, u"sides end at: " + u", ".join(u(s["end"]) for s in sides)))
+        safe_check("second pipe kept (same element)", lambda: (doc.GetElement(built["pipe2"]) is not None, u""))
+
+        def c_far():
+            moved = get_connectors(doc.GetElement(built["pipe1"]))[0].Origin.DistanceTo(p1_far)
+            return moved <= GAP_TOL_FT, u"{} in".format(inch(moved))
+        safe_check("first pipe's far end didn't move", c_far)
+        try:
+            res["pipe_lengths_in"] = [inch(p1_len), inch(doc.GetElement(built["pipe1"]).CenterlineLength),
+                                      inch(p2_len), inch(doc.GetElement(built["pipe2"]).CenterlineLength)]
+        except Exception:
+            pass
         net = reachable(new)
-        worst = gaps([e.Id for e in net.values()])
-        check("no gaps at any connection", worst <= GAP_TOL_FT, u"largest {} in".format(inch(worst)))
-        both = p1_now is not None and p2_now is not None and \
-            id_value(built["pipe2"]) in reachable(p1_now)
-        check("run is continuous pipe to pipe", both)
-        strays = []
-        coll = DB.FilteredElementCollector(doc).OfClass(DB.FabricationPart)
-        for e in coll:
-            if id_value(e.Id) > max_id and id_value(e.Id) not in net:
-                strays.append(describe(e))
-        check("no leftover or loose parts", not strays, u"; ".join(strays))
-        missing = []
-        for name, v in pmi.items():
-            got = read_param(new, name)
-            if got != v:
-                missing.append(u"{} = {}".format(name, u(got)))
-        check("PMI values copied", not missing,
-              (u"not copied: " + u"; ".join(missing)) if missing else u"{} values".format(len(pmi)))
+
+        def c_gaps():
+            worst = gaps([e.Id for e in net.values()])
+            return worst <= GAP_TOL_FT, u"largest {} in".format(inch(worst))
+        safe_check("no gaps at any connection", c_gaps)
+        safe_check("run is continuous pipe to pipe", lambda: (
+            id_value(built["pipe1"]) in net and id_value(built["pipe2"]) in net, u""))
+
+        def c_strays():
+            strays = []
+            for e in DB.FilteredElementCollector(doc).OfClass(DB.FabricationPart):
+                if id_value(e.Id) > max_id and id_value(e.Id) not in net:
+                    strays.append(describe(e))
+            return not strays, u"; ".join(strays)
+        safe_check("no leftover or loose parts", c_strays)
+
+        def c_pmi():
+            missing = []
+            for name, v in pmi.items():
+                got = read_param(new, name)
+                if got != v:
+                    missing.append(u"{} = {}".format(name, u(got)))
+            return not missing, ((u"not copied: " + u"; ".join(missing)) if missing
+                                 else u"{} values".format(len(pmi)))
+        safe_check("PMI values copied", c_pmi)
         res["pass"] = all(c["ok"] for c in chk)
         return res
     except Exception as ex:
@@ -737,11 +771,160 @@ def run_case(case):
             pass
 
 
+def run_chain(start):
+    """The run in order, end to end, with each part's connectors: what the simulator replays."""
+    out = []
+    try:
+        net = reachable(start)
+        # find an open end to start from
+        first = None
+        for e in net.values():
+            if any(not c.IsConnected for c in get_connectors(e)):
+                first = e
+                break
+        if first is None:
+            return out
+        prev_id = None
+        cur = first
+        for _ in range(60):
+            out.append({"part": describe(cur), "type": u(stype(cur)),
+                        "ends": [conn_label(c) for c in get_connectors(cur)],
+                        "length_in": inch(cur.CenterlineLength) if is_straight(cur) else None})
+            nxt = None
+            for c in get_connectors(cur):
+                pr = partner(c)
+                if pr is not None and id_value(pr[0].Id) != prev_id:
+                    nxt = pr[0]
+                    break
+            if nxt is None:
+                break
+            prev_id = id_value(cur.Id)
+            cur = nxt
+    except Exception as ex:
+        out.append({"part": u"(stopped: {})".format(first_line(ex))})
+    return out
+
+
 # ---- Plan the cases ---------------------------------------------------------
 started = time.time()
 skipped = []
 cases = []
 plan_failures = []
+FULL = bool(globals().get("__shiftclick__", False))   # Shift+click runs every case
+PLAN_PATH = os.path.join(os.path.expanduser("~"), "Documents", "CI Tools Snapshots",
+                         "SwapValveTest plan.json")
+plan_cache = {}
+plan_cache_used = [0, 0]   # [entries reused, entries searched]
+try:
+    if os.path.isfile(PLAN_PATH):
+        plan_cache = json.loads(io.open(PLAN_PATH, encoding="utf-8").read())
+except Exception:
+    plan_cache = {}
+
+
+def ref_of(btn):
+    return {"palette": btn.PaletteIndex, "button": btn.ButtonIndex, "name": btn.Name}
+
+
+def button_from(service_name_text, ref):
+    """The button a saved ref points to, or None if the config changed."""
+    try:
+        s = services.get(service_name_text)
+        if s is None:
+            return None
+        b = s.GetButton(ref["palette"], ref["button"])
+        return b if b is not None and b.Name == ref["name"] else None
+    except Exception:
+        return None
+
+
+def size_plan(service, size_in):
+    """Straight, valves and reducer for one service and size: from the saved plan when every
+    button there still matches, otherwise searched (and saved for next time)."""
+    key = u"{} | {}".format(service.Name, size_in)
+    d = size_in / 12.0
+    saved = plan_cache.get(key)
+    if saved is not None:
+        try:
+            out = {"straight": None, "orig": None, "same": None, "ends": None, "cross": None, "reducer": None}
+            ok = True
+            if saved.get("straight"):
+                out["straight"] = button_from(service.Name, saved["straight"])
+                ok = ok and out["straight"] is not None
+            for k in ("orig", "same", "ends"):
+                if saved.get(k):
+                    b = button_from(service.Name, saved[k]["ref"])
+                    ok = ok and b is not None
+                    out[k] = (saved[k]["palette_name"], b, tuple(saved[k]["ends"]))
+            if saved.get("cross"):
+                cs = saved["cross"]
+                b = button_from(cs["service"], cs["ref"])
+                ok = ok and b is not None
+                out["cross"] = (cs["service"], (cs["palette_name"], b, tuple(cs["ends"])))
+            if saved.get("reducer"):
+                b = button_from(service.Name, saved["reducer"]["ref"])
+                ok = ok and b is not None
+                out["reducer"] = (b, saved["reducer"]["small"])
+            if ok:
+                plan_cache_used[0] += 1
+                return out
+        except Exception:
+            pass
+    plan_cache_used[1] += 1
+    out = {"straight": straight_for(service, d), "orig": None, "same": None, "ends": None,
+           "cross": None, "reducer": None}
+    if out["straight"] is not None:
+        vs = pick_valves(service, d)
+        out.update(vs)
+        if vs["orig"] is not None:
+            out["cross"] = pick_cross(service, d, vs["orig"][2])
+            if abs(size_in - REDUCER_SIZE_IN) < 1e-6:
+                out["reducer"] = find_reducer(service, d)
+    saved = {"straight": ref_of(out["straight"]) if out["straight"] is not None else None}
+    for k in ("orig", "same", "ends"):
+        v = out[k]
+        saved[k] = {"palette_name": v[0], "ref": ref_of(v[1]), "ends": list(v[2])} if v else None
+    cr = out["cross"]
+    saved["cross"] = {"service": cr[0], "palette_name": cr[1][0], "ref": ref_of(cr[1][1]),
+                      "ends": list(cr[1][2])} if cr else None
+    rd = out["reducer"]
+    saved["reducer"] = {"ref": ref_of(rd[0]), "small": rd[1]} if rd else None
+    plan_cache[key] = saved
+    return out
+
+
+def make_case(service, size_in, sp, kind):
+    """One case of this kind from a size plan, or None (with the reason added to skipped)."""
+    sname = service.Name
+    base = {"service": service, "straight": sp["straight"], "d": size_in / 12.0, "orig": sp["orig"],
+            "kind": kind}
+    if kind == "cross":
+        if sp["cross"] is None:
+            skipped.append(u"{} {} in: no valve in another {} service".format(sname, size_in, system_of(sname)))
+            return None
+        tservice, cand = sp["cross"]
+    elif kind == "reducer":
+        if sp["reducer"] is None:
+            skipped.append(u"{} {} in: no reducer found".format(sname, size_in))
+            return None
+        cand = sp["same"] or sp["ends"] or sp["orig"]
+        tservice = sname
+        base["reducer"] = sp["reducer"]
+    else:
+        if sp[kind] is None:
+            skipped.append(u"{} {} in: no '{}' valve found".format(sname, size_in, kind))
+            return None
+        tservice, cand = sname, sp[kind]
+    base["target"] = (tservice, cand[0], cand[1])
+    if kind == "reducer":
+        base["name"] = u"{} | {} in | reducer ({} to {} in) next to valve: {} -> {}".format(
+            sname, size_in, sp["reducer"][0].Name, inch(sp["reducer"][1]), sp["orig"][1].Name, cand[1].Name)
+    else:
+        base["name"] = u"{} | {} in | {}: {} -> {}".format(sname, size_in, kind, sp["orig"][1].Name, cand[1].Name)
+    return base
+
+
+QUICK_KINDS = ["ends", "cross", "reducer", "same"]   # quick mode: one case per service, rotating
 
 
 def plan_cases(pb):
@@ -760,55 +943,49 @@ def plan_cases(pb):
             for key, extra in EXTRA_SIZES_IN.items():
                 if key.lower() in sname.lower():
                     sizes += extra
+            if not FULL:
+                sizes = [REDUCER_SIZE_IN] if REDUCER_SIZE_IN in sizes else sizes[:1]
             for size_in in sizes:
-                d = size_in / 12.0
-                straight = straight_for(service, d)
-                if straight is None:
+                sp = size_plan(service, size_in)
+                if sp["straight"] is None:
                     skipped.append(u"{} {} in: no straight pipe at this size".format(sname, size_in))
                     continue
-                vs = pick_valves(service, d)
-                if vs["orig"] is None:
+                if sp["orig"] is None:
                     skipped.append(u"{} {} in: no valve places at this size".format(sname, size_in))
                     continue
-                base = {"service": service, "straight": straight, "d": d, "orig": vs["orig"]}
-                targets = []
-                for kind in SWAP_KINDS:
-                    if kind == "cross":
-                        cr = pick_cross(service, d, vs["orig"][2])
-                        if cr is None:
-                            skipped.append(u"{} {} in: no valve in another {} service".format(
-                                sname, size_in, system_of(sname)))
-                            continue
-                        targets.append((kind, cr[0], cr[1]))
-                    else:
-                        if vs[kind] is None:
-                            skipped.append(u"{} {} in: no '{}' valve found".format(sname, size_in, kind))
-                            continue
-                        targets.append((kind, sname, vs[kind]))
-                for kind, tservice, cand in targets:
-                    c = dict(base)
-                    c["kind"] = kind
-                    c["target"] = (tservice, cand[0], cand[1])
-                    c["name"] = u"{} | {} in | {}: {} -> {}".format(
-                        sname, size_in, kind, vs["orig"][1].Name, cand[1].Name)
-                    cases.append(c)
-                if abs(size_in - REDUCER_SIZE_IN) < 1e-6:
-                    red = find_reducer(service, d)
-                    if red is None:
-                        skipped.append(u"{}: no reducer found at {} in".format(sname, size_in))
-                    else:
-                        tgt = vs["same"] or vs["ends"] or vs["orig"]
-                        c = dict(base)
-                        c["kind"] = "reducer"
-                        c["reducer"] = red
-                        c["target"] = (sname, tgt[0], tgt[1])
-                        c["name"] = u"{} | {} in | reducer ({} to {} in) next to valve: {} -> {}".format(
-                            sname, size_in, red[0].Name, inch(red[1]), vs["orig"][1].Name, tgt[1].Name)
-                        cases.append(c)
+                if FULL:
+                    kinds = list(SWAP_KINDS) + (["reducer"] if abs(size_in - REDUCER_SIZE_IN) < 1e-6 else [])
+                    for kind in kinds:
+                        c = make_case(service, size_in, sp, kind)
+                        if c is not None:
+                            cases.append(c)
+                else:
+                    # rotate the kind per service; fall back to the next kind if this one has no parts
+                    order = QUICK_KINDS[i % len(QUICK_KINDS):] + QUICK_KINDS[:i % len(QUICK_KINDS)]
+                    n_skipped = len(skipped)
+                    for kind in order:
+                        c = make_case(service, size_in, sp, kind)
+                        if c is not None:
+                            cases.append(c)
+                            break
+                    del skipped[n_skipped:]     # quick mode: only report if nothing could run
+                    if not cases or cases[-1]["service"] is not service:
+                        skipped.append(u"{} {} in: no swap could be set up".format(sname, size_in))
     except Exception as ex:
         plan_failures.append(u"{}\n{}".format(first_line(ex), traceback.format_exc()))
     finally:
         t.RollBack()
+    try:
+        folder = os.path.dirname(PLAN_PATH)
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        f = open(PLAN_PATH, "wb")
+        try:
+            f.write(json.dumps(plan_cache, indent=1, ensure_ascii=False).encode("utf-8"))
+        finally:
+            f.close()
+    except Exception as ex:
+        plan_failures.append(u"couldn't save the plan for next time: {}".format(first_line(ex)))
 
 
 results = []
@@ -863,6 +1040,9 @@ L = []
 L.append(u"SWAP VALVE TEST  {}  {}".format(TEST_BUILD, datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
 L.append(u"Swap Valve: {}".format(swap_build))
 L.append(u"Revit {}  | model: {}".format(app.VersionNumber, doc.Title))
+L.append(u"Mode: {}  | plan: {} reused from last time, {} searched".format(
+    u"FULL (Shift+click)" if FULL else u"quick (Shift+click for every case)",
+    plan_cache_used[0], plan_cache_used[1]))
 L.append(u"RESULT: {} of {} cases passed{}  ({} s)".format(
     passed, len(results), u" (CANCELLED)" if cancelled else u"", int(time.time() - started)))
 if len(results) < len(cases):
@@ -928,5 +1108,6 @@ try:
 finally:
     f.close()
 
-forms.alert(u"{} of {} cases passed.{}\n\nReport saved (send me both files):\n{}\n{}".format(
-    passed, len(results), u" Cancelled early." if cancelled else u"", path, jpath), title=TITLE)
+forms.alert(u"{} of {} cases passed ({} test).{}\n\nReport saved (send me both files):\n{}\n{}".format(
+    passed, len(results), u"full" if FULL else u"quick", u" Cancelled early." if cancelled else u"",
+    path, jpath), title=TITLE)
