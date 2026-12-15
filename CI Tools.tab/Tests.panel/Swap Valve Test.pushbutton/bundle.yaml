@@ -1,0 +1,3 @@
+title: Swap Valve Test
+tooltip: Tests the Swap Valve button. Builds short pipe-valve-pipe runs in the common services, swaps each valve (same ends, different ends, another service of the same system, and next to a reducer), checks the result, and saves a pass/fail report to Documents\CI Tools Snapshots. Every case is undone, so nothing is left in the model.
+author: CI Tools
