@@ -2,7 +2,7 @@
 
 pyRevit extension ("CI Tools" ribbon tab) for MEP Fabrication piping and plumbing work in Revit.
 The repo root IS the extension folder: pyRevit clones it into
-`%APPDATA%\pyRevit\Extensions\CI Tools.extension`. Only `CI Tools.tab/` (and later `lib/`) load in Revit.
+`%APPDATA%\pyRevit\Extensions\CI Tools.extension`. Only `CI Tools.tab/` and `lib/` load in Revit (pyRevit puts `lib/` on the path of every button).
 
 ## Owner and rules (Chris)
 - Plan first. Don't build or change tools until a plan is agreed and Chris says go. Small debug fixes to an existing button are fine.
@@ -39,9 +39,23 @@ The repo root IS the extension folder: pyRevit clones it into
 - Before any handoff to Chris: model every part chain from his latest real reports in `checks/sim/fabsim.py`
   (RULES, valves, reducers) and confirm the simulator reproduces any failure he saw. Each round trip costs him
   a pyRevit Update plus a Revit run, so catch test-side bugs here.
-- `CI Tools.tab/Tests.panel/Swap Valve Test`: click = quick (one case per service, about 7), Shift+click = every
-  case. Saves its part picks to `Documents\CI Tools Snapshots\SwapValveTest plan.json` and reuses them. builds pipe-valve-pipe runs, drives the real Swap Valve script
+- `CI Tools.tab/Tests.panel/Swap Valve Test`: click = quick (one case per service plus plug, rotation and batch,
+  about 10), Shift+click = every case. Saves its part picks to `Documents\CI Tools Snapshots\SwapValveTest plan.json` and reuses them. builds pipe-valve-pipe runs, drives the real Swap Valve script
   through its `__ci_test__` hooks, checks results, rolls everything back, writes a report.
+- `lib/ci_valvepicker.py`: Swap Valve's valve-list logic (recent valves, same-system filter, search). Pure Python,
+  tested by `checks/sim/test_picker.py` on both engines. Keep Revit and WPF code out of `lib/` modules that tests import.
+- `checks/check_xaml.py`: inline WPF windows (`NAME_XAML = u"""..."""`) must be well-formed and every handler must exist.
+- Swap Valve build 21 (2026-12-15): one valve = interactive (side click unless one side is a free plug/cap, rotate/flip
+  window pre-matched); many valves = batch, one undo, auto side (never the free side; fixed beats pipe), skips roll back
+  per valve and leave the skipped valves selected. Report file only when something fails or is skipped.
+  Shift+click = last valve again (recent list in `%APPDATA%\CI Tools\SwapValve recent.json`), Ctrl+click = old list.
+  Test mode never touches the recent file. Results come back to the test button in `__ci_test__["results"/"skipped"]`.
+- Swap Valve Test cases (test 5): same/ends/cross/reducer, plus plug and cap on a tee branch, rotation 0/45/90/180,
+  batches (quick: 3, full: 5 and 20) with one other-system valve to skip and a pipe to ignore, and a tag check on every
+  single case when the model has a fab pipework tag type. Sim counts: quick 10, full 68.
+- Revit facts still unverified (the test reports them): whether `FabricationPart.GetTransform` shows a turn about the
+  pipe ("the test could turn the old valve"), and the sign of `RotateConnectedPartByConnector` (Swap Valve measures
+  and corrects it, so either sign works).
 - Run everything: `checks/run_all.sh` (needs .NET 8 and Python 3). CI runs the same on every push and PR.
 
 ## Git

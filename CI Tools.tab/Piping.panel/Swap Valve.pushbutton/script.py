@@ -1,43 +1,49 @@
 # -*- coding: utf-8 -*-
 __title__ = "Swap\nValve"
-__doc__ = ("Select the OLD valve, then click. Pins the elements on both sides, asks which "
-           "side to attach to and which valve to place, replaces the valve, lets you rotate "
-           "(45 deg steps) or flip it, then unpins and connects the other side "
-           "(a straight pipe is stretched to meet the valve). One undo step.")
+__doc__ = ("Select the OLD valve (or many valves), then click. Pick the new valve once: it replaces each "
+           "old one at the same size and rotation, keeps the PMI values and tags, and connects both "
+           "sides (a straight pipe is stretched; a plug or cap is slid onto the new valve). One undo step.\n"
+           "Shift+click: use the last valve again, no window. Ctrl+click: the old full list.")
 
 from System.Collections.Generic import List
 import math
+import os
+import datetime
+import traceback
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 from Autodesk.Revit.Exceptions import OperationCanceledException
 from pyrevit import revit, DB, forms, script
+import ci_valvepicker as vp
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Swap Valve"
-BUILD = "build 20 (valve placed at the pipe size; PMI values copied; joints found by native service type; test hooks)"
+BUILD = "build 21 (many valves at once; new picker; matches rotation; plugs and caps follow; tags re-created)"
 JOINT_PARAM = "eM_Service Type"   # parameter that marks an element as a joint
-# What to do with a part of each eM_Service Type that sits between the valve and the pipe/fitting:
+# What to do with a part of each service type that sits between the valve and the pipe/fitting:
 #   "delete"       - auto-generated joint: deleted on both sides (Revit re-adds it when connecting)
 #   "attach-keep"  - deleted on the far side, kept on the side you attach to
 #   "keep"         - a real part (coupling, adapter, flange): left in place and moved like any part
-# Add a line here when a new service uses another value (the Inventory button lists them).
 SERVICE_TYPE_RULES = {"Joint": "delete", "Coupling": "keep"}
 JOINT_VALUES = [k for k, v in SERVICE_TYPE_RULES.items() if v in ("delete", "attach-keep")]
 KEEP_VALUES = [k for k, v in SERVICE_TYPE_RULES.items() if v == "attach-keep"]
 MAX_JOINT_CHAIN = 5               # safety limit: joints passed through in a row
 SIZE_TOL_FT = 0.002               # diameters closer than this (feet) count as the same size
 VALVE_WORD = "valve"              # the list shows only palettes/buttons with this word in the name
-LIST_WIDTH = 900                  # size of the valve list window
+LIST_WIDTH = 900                  # size of the old (Ctrl+click) valve list window
 LIST_HEIGHT = 700
 ROTATE_STEP_DEG = 45              # each Rotate click turns the valve by this much
+ROLL_TOL_DEG = 0.5                # rotation closer than this counts as matched
 GAP_TOL_FT = 0.002                # connectors closer than this (feet) count as touching
 LATERAL_TOL_FT = 0.01             # how far the valve may sit off the pipe's centerline
-STRAIGHT_TYPES = ["Pipework"]     # eM_Service Type values that are stretchable straight pipe
+STRAIGHT_TYPES = ["Pipework"]     # service type values that are stretchable straight pipe
 MAX_CHAIN = 6                     # most fixed-length parts (adapter, flange, joint) to move
+LOOSE_MAX_PARTS = 6               # a free group (plug, cap, nipple...) bigger than this isn't slid
+SKIP_LIST_MAX = 15                # skipped valves listed in the final message
+PMI_PREFIX = "PMI"
 # -----------------------------------------------------------------------------
 
 uidoc = revit.uidoc
 doc = revit.doc
-output = script.get_output()
 
 # The "Swap Valve Test" button runs this script with __ci_test__ set, to answer the prompts itself.
 # In normal use it is None and every prompt shows as usual.
@@ -584,6 +590,11 @@ def connect_other(nb, nconn, vfree):
     if nconn.IsConnected:
         return False, "the end next to the valve is already connected."
 
+    # A free part (plug, cap, nipple and cap...) with nothing behind it: slide it onto the valve.
+    loose = connect_loose(nb, nconn, vfree)
+    if loose is not None:
+        return loose
+
     axis = nconn.CoordinateSystem.BasisZ
     delta = vfree.Origin.Subtract(nconn.Origin)
     shift = delta.DotProduct(axis)
@@ -730,303 +741,7 @@ def connect_other(nb, nconn, vfree):
     return True, info
 
 
-# ---- 1. The old valve -------------------------------------------------------
-sel_ids = list(uidoc.Selection.GetElementIds())
-if len(sel_ids) != 1:
-    ui_alert("Select ONE valve (the one you're replacing) first.", exitscript=True)
-
-old = doc.GetElement(sel_ids[0])
-old_conns = get_connectors(old)
-if len(old_conns) != 2:
-    ui_alert("The selected element has {} connectors. This tool needs a two-ended "
-             "valve.".format(len(old_conns)), exitscript=True)
-
-sides = []   # (label, neighbor, neighbor_conn, joints)
-for i, vc in enumerate(old_conns):
-    found = far_side(vc) if vc.IsConnected else None
-    if found is None:
-        continue
-    neighbor, nconn, joints = found
-    label = "Side {}: {} ({} in){}".format(
-        i + 1, describe(neighbor), inches(diameter(nconn)),
-        "" if neighbor.Pinned else "  [NOT PINNED]")
-    sides.append((label, neighbor, nconn, joints, vc))
-
-if not sides:
-    ui_alert("The valve has nothing connected on either side, so there is nothing to "
-             "attach the new valve to.", exitscript=True)
-
-# ---- 2. Which side to attach to ---------------------------------------------
-class SideFilter(ISelectionFilter):
-    """Only lets you click the old valve, its joints, or the elements next to them."""
-    def __init__(self, allowed):
-        self.allowed = allowed
-
-    def AllowElement(self, e):
-        return id_value(e.Id) in self.allowed
-
-    def AllowReference(self, r, p):
-        return False
-
-
-def side_for_click(element, point):
-    """Which side did the click belong to? Returns an entry of `sides` or None."""
-    eid = id_value(element.Id)
-    for s in sides:
-        _, nb, _, joints, _ = s
-        if eid == id_value(nb.Id) or any(eid == id_value(j.Id) for j in joints):
-            return s
-    if eid == id_value(old.Id):
-        best, best_d = None, None
-        for s in sides:
-            d = s[4].Origin.DistanceTo(point)
-            if best is None or d < best_d:
-                best, best_d = s, d
-        return best
-    return None
-
-
-if len(sides) == 1:
-    chosen = sides[0]
-elif _T is not None:
-    chosen = sides[_T.get("side", 0)]
-else:
-    allowed = set([id_value(old.Id)])
-    for s in sides:
-        allowed.add(id_value(s[1].Id))
-        for j in s[3]:
-            allowed.add(id_value(j.Id))
-
-    chosen = None
-    while chosen is None:
-        try:
-            ref = uidoc.Selection.PickObject(
-                ObjectType.Element, SideFilter(allowed),
-                "Click the old valve near the end you want to attach to, "
-                "or click the pipe/fitting/joint on that side")
-        except OperationCanceledException:
-            script.exit()
-        chosen = side_for_click(doc.GetElement(ref.ElementId), ref.GlobalPoint)
-
-_, neighbor, nconn, chosen_joints, chosen_vc = chosen
-neighbor_id = neighbor.Id
-
-# The joints (couplings) on the side you chose stay in the model: the new valve attaches to them.
-keep_joint_ids = [j.Id for j in chosen_joints]
-keep_joint_idvals = [id_value(j.Id) for j in chosen_joints]
-keep_conn_id = None
-if chosen_joints and (service_type(chosen_joints[0]) or "").strip().lower() \
-        not in [v.lower() for v in KEEP_VALUES]:
-    keep_joint_ids = []
-    keep_joint_idvals = []
-if keep_joint_ids:
-    for c in get_connectors(chosen_joints[0]):
-        for ref in c.AllRefs:
-            try:
-                if id_value(ref.Owner.Id) == id_value(old.Id):
-                    keep_conn_id = c.Id
-            except Exception:
-                pass
-    if keep_conn_id is None:
-        keep_joint_ids = []
-        keep_joint_idvals = []
-others = [x for x in sides if x is not chosen]
-other_nb_id = id_value(others[0][1].Id) if others else None
-other_conn_id = others[0][2].Id if others else None
-neighbor_conn_id = nconn.Id
-target_dia = diameter(nconn)
-
-# ---- 3. Which new valve (any loaded service) --------------------------------
-config = DB.FabricationConfiguration.GetFabricationConfiguration(doc)
-if config is None:
-    ui_alert("No fabrication configuration is loaded in this model.", exitscript=True)
-
-grouped_all = {}      # service name -> [labels]
-grouped_valves = {}   # same, but only valves
-lookup = {}       # label -> button
-for service in config.GetAllLoadedServices():
-    sname = service.Name
-    try:
-        palette_count = service.PaletteCount          # Revit 2021+
-        get_palette_name = service.GetPaletteName
-    except AttributeError:
-        palette_count = service.GroupCount            # older Revit versions
-        get_palette_name = service.GetGroupName
-    for g in range(palette_count):
-        gname = get_palette_name(g)
-        for b in range(service.GetButtonCount(g)):
-            try:
-                button = service.GetButton(g, b)
-                if button.IsAHanger or button.IsStraight:
-                    continue
-            except Exception:
-                continue
-            label = "{} | {} > {}".format(sname, gname, button.Name)
-            if label in lookup:
-                continue
-            lookup[label] = button
-            grouped_all.setdefault(sname, []).append(label)
-            if VALVE_WORD.lower() in (gname + " " + button.Name).lower():
-                grouped_valves.setdefault(sname, []).append(label)
-
-if not lookup:
-    ui_alert("No fabrication service buttons are loaded.", exitscript=True)
-
-for d in (grouped_all, grouped_valves):
-    for k in d:
-        d[k].sort()
-
-# show valves only if any were found; "Show everything" in the list switches to all parts
-grouped = grouped_valves if grouped_valves else grouped_all
-
-# Default service: the one the selected (old) valve is in (match its ServiceId).
-default_service = None
-try:
-    valve_service_id = old.ServiceId
-    for service in config.GetAllLoadedServices():
-        if service.ServiceId == valve_service_id and service.Name in grouped:
-            default_service = service.Name
-            break
-except Exception:
-    default_service = None
-if default_service is None:
-    try:
-        if _T is None:
-            forms.toast("Couldn't read the selected valve's service - showing all services.",
-                        title=TITLE)
-    except Exception:
-        pass
-
-OTHER = u"<< Choose a different service >>"
-SHOW_ALL = u"<< Show every part, not just valves >>"
-picked_label = None
-while picked_label is None:
-    if default_service is not None and default_service in grouped:
-        items = [OTHER]
-        if grouped is not grouped_all:
-            items.append(SHOW_ALL)
-        picked_label = ui_select(
-            items + grouped[default_service],
-            title="Swap Valve - {}".format(default_service),
-            button_name="Place", multiselect=False, width=LIST_WIDTH, height=LIST_HEIGHT)
-        if not picked_label:
-            script.exit()
-        if picked_label == SHOW_ALL:
-            grouped = grouped_all
-            picked_label = None
-            continue
-        if picked_label == OTHER:
-            picked_label = None
-            default_service = None
-            continue
-    else:
-        picked_label = ui_select(
-            grouped, title="Swap Valve - choose the new valve",
-            group_selector_title="Service", button_name="Place", multiselect=False,
-            width=LIST_WIDTH, height=LIST_HEIGHT)
-        if not picked_label:
-            script.exit()
-
-button = lookup[picked_label]
-condition = pick_condition(button, target_dia)
-
-# ---- 4. Do it ----------------------------------------------------------------
-all_joint_ids = []
-for _, _, _, joints, _ in sides:
-    for j in joints:
-        if id_value(j.Id) in keep_joint_idvals:
-            continue          # the chosen side's couplings are kept
-        all_joint_ids.append(j.Id)
-
-level_id = DB.ElementId.InvalidElementId
-try:
-    level_id = old.LevelId
-except Exception:
-    pass
-if level_id is None or level_id == DB.ElementId.InvalidElementId:
-    try:
-        level_id = doc.ActiveView.GenLevel.Id
-    except Exception:
-        pass
-
-notes = []
-pinned_ids = []
-cur = {"part": None, "conn": None, "idx": 0}   # the new valve and which of its ends is attached
-
-
-def place_valve(end_index):
-    """Create the new valve, size it, align it to the neighbor and connect (attach side)."""
-    # Create at the neighbor's size (Revit picks the matching size condition). The condition
-    # overload makes the part at the condition's default size, which may not match the pipe.
-    try:
-        part = DB.FabricationPart.Create(doc, button, target_dia, target_dia, level_id)
-    except Exception as cex:
-        notes.append("Couldn't place it at {} in ({}); used the button's size range instead.".format(
-            inches(target_dia), str(cex).strip().split("\n")[0]))
-        part = DB.FabricationPart.Create(doc, button, condition, level_id)
-    conns = get_connectors(part)
-    if len(conns) <= end_index:
-        raise Exception("The new valve has no connector number {}.".format(end_index + 1))
-
-    if not fit_size(part, conns[end_index].Id, target_dia):
-        notes.append("Size: couldn't match the {} in neighbor automatically "
-                     "(new valve connector is {} in).".format(
-                         inches(target_dia), inches(diameter(get_connectors(part)[end_index]))))
-    mover = get_connectors(part)[end_index]
-
-    nb = doc.GetElement(neighbor_id)
-    fixed = None
-    if keep_joint_ids:
-        kj = doc.GetElement(keep_joint_ids[0])
-        if kj is not None:
-            fixed = connector_by_id(kj, keep_conn_id)
-    if fixed is None:
-        fixed = connector_by_id(nb, neighbor_conn_id)
-    if fixed is None:
-        raise Exception("Couldn't find the neighbor's connector after deleting the valve.")
-
-    aligned = DB.FabricationPart.AlignPartByConnectors(doc, mover, fixed, 0.0)
-    if not aligned:
-        raise Exception("Revit couldn't align the new valve to the neighbor.")
-
-    connected = False
-    try:
-        connected = DB.FabricationPart.ConnectAndCouple(doc, mover, fixed)
-    except Exception:
-        connected = False
-    if not connected:
-        try:
-            mover.ConnectTo(fixed)
-            connected = True
-        except Exception:
-            connected = False
-    if not connected:
-        notes.append("Placed and aligned, but couldn't connect the first side.")
-
-    cur["part"], cur["conn"], cur["idx"] = part, mover.Id, end_index
-    return part
-
-
-def remove_valve():
-    """Delete the placed valve and any joint Revit added next to it."""
-    part = cur["part"]
-    ids = List[DB.ElementId]()
-    ids.Add(part.Id)
-    c = connector_by_id(part, cur["conn"])
-    found = far_side(c) if (c is not None and c.IsConnected) else None
-    if found is not None:
-        for j in found[2]:
-            if id_value(j.Id) in keep_joint_idvals:
-                continue
-            ids.Add(j.Id)
-    doc.Delete(ids)
-
-
-# ---- report: a text file with the state before, the state after and everything tried ---------
-import os
-import datetime
-
-
+# ---- Describing parts for the report --------------------------------------------------------
 def _u(v):
     try:
         return unicode(v)
@@ -1122,151 +837,686 @@ def snapshot_lines(starts, hops=4, limit=60):
     return out
 
 
-try:
-    before_lines = snapshot_lines([old])
-except Exception as _ex:
-    before_lines = [u"(couldn't record the before state: {})".format(_u(_ex))]
+
+# ---- Free parts (plug, cap...) on the far side ---------------------------------------------
+def partners_of(element):
+    """Elements physically connected to element: [(owner, its connector, element's connector)]."""
+    out = []
+    for c in get_connectors(element):
+        if not c.IsConnected:
+            continue
+        for ref in c.AllRefs:
+            try:
+                if ref.ConnectorType == DB.ConnectorType.Logical:
+                    continue
+            except Exception:
+                pass
+            o = ref.Owner
+            if o is None or isinstance(o, DB.MEPSystem) or id_value(o.Id) == id_value(element.Id):
+                continue
+            out.append((o, ref, c))
+    return out
 
 
-def write_report(status):
-    """Save everything about this run to Documents\\CI Tools Snapshots. Returns the path or None."""
-    if _T is not None:
-        _T["report_status"] = status
-        return None     # the test button writes one report for all cases
+def loose_group(start, blocked):
+    """The parts connected to `start` (not through `blocked` ids), when they hang free: a small
+    group of fab parts with no straight pipe and nothing else behind them (a plug, a cap, an
+    adapter and plug...). Returns (parts, any_pinned) or (None, False)."""
+    seen = {id_value(start.Id): start}
+    todo = [start]
+    pinned = False
+    while todo:
+        e = todo.pop()
+        if not isinstance(e, DB.FabricationPart):
+            return None, False          # equipment, families: not something to slide
+        if is_straight_part(e) is True:
+            return None, False          # a pipe: the stretch method handles it
+        try:
+            pinned = pinned or bool(e.Pinned)
+        except Exception:
+            pass
+        for o, _, _ in partners_of(e):
+            oid = id_value(o.Id)
+            if oid in blocked or oid in seen:
+                continue
+            seen[oid] = o
+            if len(seen) > LOOSE_MAX_PARTS:
+                return None, False
+            todo.append(o)
+    return list(seen.values()), pinned
+
+
+def connect_loose(nb, nconn, vfree):
+    """Slide a free group (plug, cap...) onto the new valve's open end and connect it.
+    Returns (ok, message), or None when the far side isn't a free group."""
+    group, pinned = loose_group(nb, set([id_value(vfree.Owner.Id)]))
+    if group is None:
+        return None
+    what = describe(nb)
+    stretch_log.append("Far side is a free part group ({} part(s), starting with {}): sliding it onto the valve".format(
+        len(group), what))
+    if pinned:
+        return False, "the free part on the other side ({}) is pinned, so it wasn't moved.".format(what)
+    if vfree.CoordinateSystem.BasisZ.DotProduct(nconn.CoordinateSystem.BasisZ) > -0.99:
+        return False, "the valve's open end isn't facing the {}. Rotate it.".format(what)
+    if abs(vfree.Radius - nconn.Radius) > 1e-3:
+        return False, "the valve end is {} in and the {} is {} in.".format(
+            inches(vfree.Radius * 2), what, inches(nconn.Radius * 2))
+    nb_id, nconn_id = id_value(nb.Id), nconn.Id
+    group_ids = [id_value(e.Id) for e in group]
+    before = {}
+    for e in group:
+        before[id_value(e.Id)] = snapshot(e, nconn_id if id_value(e.Id) == nb_id else None)
+    vec = vfree.Origin.Subtract(nconn.Origin)
+    sub = DB.SubTransaction(doc)
+    sub.Start()
     try:
-        starts = []
-        if cur.get("part") is not None:
-            starts.append(get_element(id_value(cur["part"].Id)))
-        for nid in (id_value(neighbor_id), other_nb_id):
-            if nid is not None:
-                starts.append(get_element(nid))
-        starts.append(get_element(id_value(old.Id)))
+        ids = List[DB.ElementId]()
+        for e in group:
+            ids.Add(e.Id)
+        DB.ElementTransformUtils.MoveElements(doc, ids, vec)
+        doc.Regenerate()
+        nb_now = get_element(nb_id)
+        near = connector_by_id(nb_now, nconn_id) if nb_now is not None else None
+        if near is None:
+            raise Exception("lost track of the {} after moving it.".format(what))
+        if not join(near, vfree):
+            raise Exception("Revit wouldn't connect the {} to the valve.".format(what))
+        doc.Regenerate()
+        for gid in group_ids:
+            e = get_element(gid)
+            if e is None:
+                raise Exception("a part of the free group was replaced while connecting.")
+            if snapshot(e, nconn_id if gid == nb_id else None) != before[gid]:
+                raise Exception("connecting pulled the free group apart.")
+        sub.Commit()
+    except Exception as ex:
         try:
-            after_lines = snapshot_lines([e for e in starts if e is not None])
-        except Exception as ex2:
-            after_lines = [u"(couldn't record the after state: {})".format(_u(ex2))]
-        L = []
-        L.append(u"SWAP VALVE REPORT  {}  {}".format(BUILD, datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-        L.append(u"Revit {}  | model: {}".format(doc.Application.VersionNumber, doc.Title))
-        L.append(u"New valve picked: {}".format(picked_label))
-        L.append(u"Attach side: {}".format(chosen[0]))
-        L.append(u"Rules: {}".format(SERVICE_TYPE_RULES))
-        L.append(u"Joints deleted: {}  | kept on attach side: {}".format(len(all_joint_ids), len(keep_joint_ids)))
-        L.append(u"")
-        L.append(u"RESULT: {}".format(status))
-        L.append(u"")
-        L.append(u"=== LOG ===")
-        L.extend([_u(x) for x in stretch_log])
-        L.extend([_u(x) for x in notes])
-        L.append(u"")
-        L.append(u"=== BEFORE ===")
-        L.extend(before_lines)
-        L.append(u"=== AFTER ===")
-        L.extend(after_lines)
-        folder = os.path.join(os.path.expanduser("~"), "Documents", "CI Tools Snapshots")
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        path = os.path.join(folder, "{} SwapValve report.txt".format(
-            datetime.datetime.now().strftime("%Y%m%d %H%M%S")))
-        f = open(path, "wb")
+            sub.RollBack()
+        except Exception:
+            pass
+        return False, str(ex).strip().split("\n")[0]
+    return True, "Slid the free part(s) on the other side ({}) onto the valve by {} in.".format(
+        what, inches(vec.GetLength()))
+
+
+# ---- Sides of the old valve -----------------------------------------------------------------
+class Skip(Exception):
+    """This valve is left as it was, for this reason."""
+
+
+def valve_sides(old):
+    conns = get_connectors(old)
+    if len(conns) != 2:
+        raise Skip("it has {} connectors; Swap Valve needs a two-ended valve.".format(len(conns)))
+    sides = []
+    for i, vc in enumerate(conns):
+        found = far_side(vc) if vc.IsConnected else None
+        if found is None:
+            continue
+        nb, nconn, joints = found
+        label = "Side {}: {} ({} in){}".format(
+            i + 1, describe(nb), inches(diameter(nconn)), "" if nb.Pinned else "  [NOT PINNED]")
+        sides.append({"label": label, "nb": nb, "nconn": nconn, "joints": joints, "vc": vc, "index": i})
+    return conns, sides
+
+
+def classify_side(side, old):
+    """'loose' (a free plug/cap group), 'pipe' (a straight that can stretch behind rigid parts) or
+    'fixed' (a tee, elbow, equipment: can't move). Read only."""
+    blocked = set([id_value(old.Id)] + [id_value(j.Id) for j in side["joints"]])
+    group, pinned = loose_group(side["nb"], blocked)
+    if group is not None:
+        return "fixed" if pinned else "loose"
+    part, near = side["nb"], side["nconn"].Id
+    for _ in range(MAX_CHAIN * 3 + 3):
+        ends = axis_ends(part, near)
+        if ends is None:
+            return "fixed"
+        if is_stretchable_straight(part, near):
+            return "pipe"
+        extras = [c for c in get_connectors(part) if c.Id not in (near, ends[1].Id) and c.IsConnected]
+        if extras:
+            return "fixed"
+        nref = connected_ref(ends[1])
+        if nref is None:
+            return "loose"
+        part, near = nref.Owner, nref.Id
+    return "fixed"
+
+
+def auto_side(classes):
+    """Which side to attach to: the one that can't move; never a free plug side; else the first."""
+    if len(classes) == 1:
+        return 0
+    a, b = classes[0], classes[1]
+    if a == "loose" and b != "loose":
+        return 1
+    if b == "loose" and a != "loose":
+        return 0
+    if a == "pipe" and b == "fixed":
+        return 1
+    return 0
+
+
+class SideFilter(ISelectionFilter):
+    """Only lets you click the old valve, its joints, or the elements next to them."""
+    def __init__(self, allowed):
+        self.allowed = allowed
+
+    def AllowElement(self, e):
+        return id_value(e.Id) in self.allowed
+
+    def AllowReference(self, r, p):
+        return False
+
+
+def side_for_click(old, sides, element, point):
+    """Which side did the click belong to? Returns an index into sides or None."""
+    eid = id_value(element.Id)
+    for i, s in enumerate(sides):
+        if eid == id_value(s["nb"].Id) or any(eid == id_value(j.Id) for j in s["joints"]):
+            return i
+    if eid == id_value(old.Id):
+        best, best_d = None, None
+        for i, s in enumerate(sides):
+            d = s["vc"].Origin.DistanceTo(point)
+            if best is None or d < best_d:
+                best, best_d = i, d
+        return best
+    return None
+
+
+def click_side(old, sides):
+    allowed = set([id_value(old.Id)])
+    for s in sides:
+        allowed.add(id_value(s["nb"].Id))
+        for j in s["joints"]:
+            allowed.add(id_value(j.Id))
+    while True:
         try:
-            f.write(u"\r\n".join(L).encode("utf-8"))
-        finally:
-            f.close()
-        return path
+            ref = uidoc.Selection.PickObject(
+                ObjectType.Element, SideFilter(allowed),
+                "Click the old valve near the end you want to attach to, "
+                "or click the pipe/fitting/joint on that side")
+        except OperationCanceledException:
+            script.exit()
+        i = side_for_click(old, sides, doc.GetElement(ref.ElementId), ref.GlobalPoint)
+        if i is not None:
+            return i
+
+
+# ---- Rotation: which way the old valve's stem points around the pipe ------------------------
+BASIS_NAMES = ("BasisZ", "BasisY", "BasisX")
+
+
+def frame_of(part):
+    """The part's own axes {name: XYZ}, or None if Revit doesn't give them."""
+    try:
+        t = part.GetTransform()
+        return dict((n, getattr(t, n)) for n in BASIS_NAMES)
     except Exception:
         return None
 
 
-# ---- PMI values: read from the old valve now, written onto the new one at the end ----------
-PMI_PREFIX = "PMI"
-pmi_values = []   # (name, storage type, value)
-try:
-    for p in old.Parameters:
+def across(v, axis):
+    """v with its part along axis removed, as a unit vector (None if v runs along the axis)."""
+    p = v.Subtract(axis.Multiply(v.DotProduct(axis)))
+    n = p.GetLength()
+    return p.Multiply(1.0 / n) if n > 0.5 else None
+
+
+def roll_to(new_frame, old_frame, axis):
+    """Angle (radians) that turns the new part about axis to match the old one, or None."""
+    for n in BASIS_NAMES:
+        a = across(new_frame[n], axis)
+        b = across(old_frame[n], axis)
+        if a is None or b is None:
+            continue
+        s = a.CrossProduct(b).DotProduct(axis)
+        return math.atan2(s, max(-1.0, min(1.0, a.DotProduct(b))))
+    return None
+
+
+def match_roll(part, conn_id, old_frame, log):
+    """Turn the new valve about its attached end so it sits like the old one. Returns a note."""
+    if old_frame is None:
+        return "Rotation: Revit didn't give the old valve's axes, so it wasn't matched."
+    conn = connector_by_id(part, conn_id)
+    axis = conn.CoordinateSystem.BasisZ
+    nf = frame_of(part)
+    if nf is None:
+        return "Rotation: Revit didn't give the new valve's axes, so it wasn't matched."
+    ang = roll_to(nf, old_frame, axis)
+    if ang is None:
+        return "Rotation: couldn't compare the two valves' axes."
+    log.append("Rotation: new valve is {} deg off the old one".format(round(math.degrees(ang), 2)))
+    if abs(math.degrees(ang)) <= ROLL_TOL_DEG:
+        return None
+    sub = DB.SubTransaction(doc)
+    sub.Start()
+    try:
+        # Revit's sign for this rotation isn't documented: try it, measure, and turn back the
+        # other way if it went the wrong way.
+        for attempt in (ang, -2.0 * ang):
+            DB.FabricationPart.RotateConnectedPartByConnector(doc, connector_by_id(part, conn_id), attempt)
+            doc.Regenerate()
+            left = roll_to(frame_of(part), old_frame, connector_by_id(part, conn_id).CoordinateSystem.BasisZ)
+            log.append("Rotation: turned {} deg, now {} deg off".format(
+                round(math.degrees(attempt), 2), None if left is None else round(math.degrees(left), 2)))
+            if left is not None and abs(math.degrees(left)) <= ROLL_TOL_DEG:
+                sub.Commit()
+                return None
+        raise Exception("the valve didn't end up matching")
+    except Exception as ex:
         try:
-            name = p.Definition.Name
-            if not name.startswith(PMI_PREFIX) or p.IsReadOnly or not p.HasValue:
-                continue
-            st = p.StorageType
-            if st == DB.StorageType.String:
-                v = p.AsString()
-                if v is None or v == "":
-                    continue
-            elif st == DB.StorageType.Integer:
-                v = p.AsInteger()
-            elif st == DB.StorageType.Double:
-                v = p.AsDouble()
-            elif st == DB.StorageType.ElementId:
-                v = p.AsElementId()
-            else:
-                continue
-            pmi_values.append((name, st, v))
+            sub.RollBack()
         except Exception:
             pass
-except Exception:
-    pass
-pmi_copied = []
-pmi_failed = []
+        return "Rotation: couldn't match the old valve ({}).".format(str(ex).strip().split("\n")[0])
 
 
-def copy_pmi(part):
-    """Write the old valve's PMI values onto the new valve."""
-    for name, st, v in pmi_values:
+# ---- Tags on the old valve: recorded, then made again on the new valve ----------------------
+def collect_tags(old):
+    out, notes_ = [], []
+    oid = id_value(old.Id)
+    try:
+        tags = list(DB.FilteredElementCollector(doc).OfClass(DB.IndependentTag))
+    except Exception as ex:
+        return out, ["Tags: couldn't look for tags ({}).".format(str(ex).strip().split("\n")[0])]
+    for t in tags:
+        try:
+            ids = [id_value(x) for x in t.GetTaggedLocalElementIds()]
+        except Exception:
+            continue
+        if oid not in ids:
+            continue
+        if len(ids) > 1:
+            notes_.append("Tags: a tag in view {} also tags other elements; it wasn't re-created.".format(
+                id_value(t.OwnerViewId)))
+            continue
+        info = {"type": t.GetTypeId(), "view": t.OwnerViewId, "head": t.TagHeadPosition,
+                "leader": bool(t.HasLeader), "orient": t.TagOrientation, "cond": None,
+                "end": None, "elbow": None, "angle": None}
+        try:
+            info["angle"] = t.RotationAngle
+        except Exception:
+            pass
+        if info["leader"]:
+            try:
+                ref = list(t.GetTaggedReferences())[0]
+                try:
+                    info["cond"] = t.LeaderEndCondition
+                except Exception:
+                    pass
+                try:
+                    if t.HasLeaderElbow(ref):
+                        info["elbow"] = t.GetLeaderElbow(ref)
+                except Exception:
+                    pass
+                try:
+                    if info["cond"] == DB.LeaderEndCondition.Free:
+                        info["end"] = t.GetLeaderEnd(ref)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        out.append(info)
+    return out, notes_
+
+
+def recreate_tags(part, infos):
+    """Returns (made, [failure notes])."""
+    made, failed = 0, []
+    for info in infos:
+        sub = DB.SubTransaction(doc)
+        sub.Start()
+        try:
+            t = DB.IndependentTag.Create(doc, info["type"], info["view"], DB.Reference(part),
+                                         info["leader"], info["orient"], info["head"])
+            try:
+                t.TagHeadPosition = info["head"]
+            except Exception:
+                pass
+            if info["leader"]:
+                try:
+                    ref = list(t.GetTaggedReferences())[0]
+                    if info["cond"] is not None:
+                        t.LeaderEndCondition = info["cond"]
+                    if info["end"] is not None:
+                        t.SetLeaderEnd(ref, info["end"])
+                    if info["elbow"] is not None:
+                        t.SetLeaderElbow(ref, info["elbow"])
+                except Exception:
+                    pass
+            if info["angle"]:
+                try:
+                    t.RotationAngle = info["angle"]
+                except Exception:
+                    pass
+            sub.Commit()
+            made += 1
+        except Exception as ex:
+            try:
+                sub.RollBack()
+            except Exception:
+                pass
+            failed.append("Tags: one in view {} couldn't be re-created ({}).".format(
+                id_value(info["view"]), str(ex).strip().split("\n")[0]))
+    return made, failed
+
+
+# ---- PMI values: read from the old valve, written onto the new one ---------------------------
+def read_pmi(old):
+    vals = []
+    try:
+        for p in old.Parameters:
+            try:
+                name = p.Definition.Name
+                if not name.startswith(PMI_PREFIX) or p.IsReadOnly or not p.HasValue:
+                    continue
+                st = p.StorageType
+                if st == DB.StorageType.String:
+                    v = p.AsString()
+                    if v is None or v == "":
+                        continue
+                elif st == DB.StorageType.Integer:
+                    v = p.AsInteger()
+                elif st == DB.StorageType.Double:
+                    v = p.AsDouble()
+                elif st == DB.StorageType.ElementId:
+                    v = p.AsElementId()
+                else:
+                    continue
+                vals.append((name, st, v))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return vals
+
+
+def copy_pmi(part, values):
+    copied, failed = [], []
+    for name, st, v in values:
         try:
             p = part.LookupParameter(name)
             if p is None:
-                pmi_failed.append("{} (the new valve doesn't have it)".format(name))
+                failed.append("{} (the new valve doesn't have it)".format(name))
                 continue
             if p.IsReadOnly:
-                pmi_failed.append("{} (read-only on the new valve)".format(name))
+                failed.append("{} (read-only on the new valve)".format(name))
                 continue
             if p.StorageType != st:
-                pmi_failed.append("{} (different value type on the new valve)".format(name))
+                failed.append("{} (different value type on the new valve)".format(name))
                 continue
             p.Set(v)
-            pmi_copied.append(name)
+            copied.append(name)
         except Exception as pex:
-            pmi_failed.append("{} ({})".format(name, str(pex).strip().split("\n")[0]))
+            failed.append("{} ({})".format(name, str(pex).strip().split("\n")[0]))
+    return copied, failed
 
 
-tg = DB.TransactionGroup(doc, TITLE)
-tg.Start()
-
-# 4a. pin, delete the old valve and its joints, place and attach the new valve
+# ---- Swapping one valve ----------------------------------------------------------------------
+notes = []          # per valve: things worth telling (cleared for each valve)
+level_fallback = DB.ElementId.InvalidElementId
 try:
-    with revit.Transaction("Swap Valve - place"):
-        for sd in sides:
-            nb = sd[1]
-            try:
-                if not nb.Pinned:
-                    nb.Pinned = True
-                    pinned_ids.append(id_value(nb.Id))
-            except Exception as pex:
-                notes.append("Couldn't pin {}: {}".format(
-                    describe(nb), str(pex).strip().split("\n")[0]))
-
-        to_delete = List[DB.ElementId]()
-        to_delete.Add(old.Id)
-        for jid in all_joint_ids:
-            to_delete.Add(jid)
-        doc.Delete(to_delete)
-
-        place_valve(0)
-except Exception as ex:
-    tg.RollBack()
-    stretch_log.append("Place step failed: {}".format(str(ex).strip().split("\n")[0]))
-    rp = write_report("FAILED while placing, nothing changed: {}".format(str(ex).strip().split("\n")[0]))
-    ui_alert("Nothing was changed.\n\nRevit reported:\n{}{}\n\n[{}]".format(
-        str(ex).strip().split("\n")[0],
-        "\n\nReport saved:\n" + rp if rp else "", BUILD), exitscript=True)
-
-# 4b. orientation: rotate in steps or flip the ends, watching the model
-try:
-    uidoc.Selection.SetElementIds(List[DB.ElementId]([cur["part"].Id]))
-    uidoc.RefreshActiveView()
+    level_fallback = doc.ActiveView.GenLevel.Id
 except Exception:
     pass
 
+
+def first_line(ex):
+    return str(ex).strip().split("\n")[0]
+
+
+class Txn(object):
+    """A plain Revit transaction: rolled back (and the error passed on) if anything fails inside,
+    and an error too if Revit itself rolls it back on commit."""
+    def __init__(self, name):
+        self.t = DB.Transaction(doc, name)
+        self.name = name
+
+    def __enter__(self):
+        self.t.Start()
+        return self.t
+
+    def __exit__(self, et, ev, tb):
+        if et is not None:
+            try:
+                if self.t.HasStarted() and not self.t.HasEnded():
+                    self.t.RollBack()
+            except Exception:
+                pass
+            return False
+        self.t.Commit()
+        if self.t.GetStatus() != DB.TransactionStatus.Committed:
+            raise Exception("Revit undid the step '{}' (an error came up when it was saved).".format(self.name))
+        return False
+
+
+def swap_one(old, entry, interactive):
+    """Replace one valve. Returns a result dict. Raises Skip (nothing changed) when it can't."""
+    del stretch_log[:]
+    del notes[:]
+    res = {"old_id": id_value(old.Id), "old": describe(old), "status": None, "reason": "",
+           "new_id": None, "result_ok": None, "result_msg": "", "side": "", "pmi_copied": [],
+           "pmi_failed": [], "tags_made": 0, "log": stretch_log, "notes": notes, "before": []}
+    try:
+        res["before"] = snapshot_lines([old])
+    except Exception as ex:
+        res["before"] = [u"(couldn't record the before state: {})".format(_u(ex))]
+
+    conns, sides = valve_sides(old)
+    if not sides:
+        raise Skip("nothing is connected to it on either side.")
+    classes = [classify_side(s, old) for s in sides]
+    stretch_log.append("Sides: " + "; ".join("{} = {}".format(s["label"], c) for s, c in zip(sides, classes)))
+
+    # which side to attach to
+    auto = auto_side(classes)
+    if len(sides) == 1:
+        si = 0
+    elif "loose" in classes and classes.count("loose") == 1:
+        si = auto                     # never attach to a free plug/cap side
+        stretch_log.append("Attach side chosen automatically: the other side is a free part ({}).".format(
+            describe(sides[1 - si]["nb"])))
+    elif not interactive:
+        si = auto
+    elif _T is not None:
+        si = _T["side"] if _T.get("side") is not None else auto
+    else:
+        si = click_side(old, sides)
+    chosen = sides[si]
+    res["side"] = chosen["label"]
+    others = [s for s in sides if s is not chosen]
+
+    neighbor_id = chosen["nb"].Id
+    neighbor_conn_id = chosen["nconn"].Id
+    target_dia = diameter(chosen["nconn"])
+    attach_index = chosen["index"]          # same end as the old valve: keeps flow direction
+    # couplings kept on the attach side (only for "attach-keep" rules)
+    keep = {"ids": [j.Id for j in chosen["joints"]], "conn": None}
+    if chosen["joints"] and (service_type(chosen["joints"][0]) or "").strip().lower() \
+            not in [v.lower() for v in KEEP_VALUES]:
+        keep["ids"] = []
+    if keep["ids"]:
+        for c in get_connectors(chosen["joints"][0]):
+            for ref in c.AllRefs:
+                try:
+                    if id_value(ref.Owner.Id) == id_value(old.Id):
+                        keep["conn"] = c.Id
+                except Exception:
+                    pass
+        if keep["conn"] is None:
+            keep["ids"] = []
+    keep_idvals = [id_value(x) for x in keep["ids"]]
+    other_nb_id = id_value(others[0]["nb"].Id) if others else None
+    other_conn_id = others[0]["nconn"].Id if others else None
+    all_joint_ids = []
+    for s in sides:
+        for j in s["joints"]:
+            if id_value(j.Id) not in keep_idvals:
+                all_joint_ids.append(j.Id)
+
+    level_id = DB.ElementId.InvalidElementId
+    try:
+        level_id = old.LevelId
+    except Exception:
+        pass
+    if level_id is None or level_id == DB.ElementId.InvalidElementId:
+        level_id = level_fallback
+
+    pmi_values = read_pmi(old)
+    tag_infos, tag_notes = collect_tags(old)
+    notes.extend(tag_notes)
+    old_frame = frame_of(old)
+    button = entry.button
+    condition = pick_condition(button, target_dia)
+    cur = {"part": None, "conn": None, "idx": 0}
+    pinned_ids = []
+
+    def place_valve(end_index):
+        try:
+            part = DB.FabricationPart.Create(doc, button, target_dia, target_dia, level_id)
+        except Exception as cex:
+            if not interactive:
+                raise Skip("the new valve isn't made in {} in ({}).".format(inches(target_dia), first_line(cex)))
+            notes.append("Couldn't place it at {} in ({}); used the button's size range instead.".format(
+                inches(target_dia), first_line(cex)))
+            part = DB.FabricationPart.Create(doc, button, condition, level_id)
+        pconns = get_connectors(part)
+        if len(pconns) != 2:
+            raise Skip("the new valve has {} connectors, not 2.".format(len(pconns)))
+        if not fit_size(part, pconns[end_index].Id, target_dia):
+            notes.append("Size: couldn't match the {} in neighbor automatically "
+                         "(new valve connector is {} in).".format(
+                             inches(target_dia), inches(diameter(get_connectors(part)[end_index]))))
+        mover = get_connectors(part)[end_index]
+        fixed = None
+        if keep["ids"]:
+            kj = doc.GetElement(keep["ids"][0])
+            if kj is not None:
+                fixed = connector_by_id(kj, keep["conn"])
+        if fixed is None:
+            fixed = connector_by_id(doc.GetElement(neighbor_id), neighbor_conn_id)
+        if fixed is None:
+            raise Exception("Couldn't find the neighbor's connector after deleting the valve.")
+        if not DB.FabricationPart.AlignPartByConnectors(doc, mover, fixed, 0.0):
+            raise Exception("Revit couldn't align the new valve to the neighbor.")
+        mover = connector_by_id(part, mover.Id)
+        connected = False
+        try:
+            connected = DB.FabricationPart.ConnectAndCouple(doc, mover, fixed)
+        except Exception:
+            connected = False
+        if not connected:
+            try:
+                mover.ConnectTo(fixed)
+                connected = True
+            except Exception:
+                connected = False
+        if not connected:
+            notes.append("Placed and aligned, but couldn't connect the first side.")
+        cur["part"], cur["conn"], cur["idx"] = part, mover.Id, end_index
+        return part
+
+    def remove_valve():
+        part = cur["part"]
+        ids = List[DB.ElementId]()
+        ids.Add(part.Id)
+        c = connector_by_id(part, cur["conn"])
+        found = far_side(c) if (c is not None and c.IsConnected) else None
+        if found is not None:
+            for j in found[2]:
+                if id_value(j.Id) not in keep_idvals:
+                    ids.Add(j.Id)
+        doc.Delete(ids)
+
+    tg = DB.TransactionGroup(doc, TITLE)
+    tg.Start()
+    try:
+        # a. pin both sides, delete the old valve and its joints, place and attach the new valve
+        try:
+            with Txn("Swap Valve - place"):
+                for s in sides:
+                    nb = s["nb"]
+                    try:
+                        if not nb.Pinned:
+                            nb.Pinned = True
+                            pinned_ids.append(id_value(nb.Id))
+                    except Exception as pex:
+                        notes.append("Couldn't pin {}: {}".format(describe(nb), first_line(pex)))
+                to_delete = List[DB.ElementId]()
+                to_delete.Add(old.Id)
+                for jid in all_joint_ids:
+                    to_delete.Add(jid)
+                doc.Delete(to_delete)
+                place_valve(attach_index)
+        except Skip:
+            raise
+        except Exception as ex:
+            raise Skip("couldn't place the new valve: {}".format(first_line(ex)))
+        res["new_id"] = id_value(cur["part"].Id)
+
+        # b. match the old valve's rotation
+        try:
+            with Txn("Swap Valve - rotation"):
+                rn = match_roll(cur["part"], cur["conn"], old_frame, stretch_log)
+            if rn:
+                notes.append(rn)
+        except Exception as ex:
+            notes.append("Rotation: {}".format(first_line(ex)))
+
+        # c. one valve: the rotate/flip window, already matched
+        if interactive:
+            orientation_loop(cur, place_valve, remove_valve)
+
+        # d. unpin, copy PMI values, connect the other side, re-create tags
+        with Txn("Swap Valve - connect other side"):
+            for n in pinned_ids:
+                e = get_element(n)
+                try:
+                    if e is not None and e.Pinned:
+                        e.Pinned = False
+                except Exception:
+                    pass
+            part = cur["part"]
+            res["pmi_copied"], res["pmi_failed"] = copy_pmi(part, pmi_values)
+            other_nb = get_element(other_nb_id) if other_nb_id is not None else None
+            other_nconn = connector_by_id(other_nb, other_conn_id) if other_nb is not None else None
+            vfree = None
+            for c in get_connectors(part):
+                if c.Id != cur["conn"]:
+                    vfree = c
+                    break
+            if other_nb is None or other_nconn is None or vfree is None:
+                res["result_ok"] = None
+            elif vfree.IsConnected:
+                res["result_ok"], res["result_msg"] = None, "the valve's other end is already connected."
+            else:
+                res["result_ok"], res["result_msg"] = connect_other(other_nb, other_nconn, vfree)
+            if tag_infos:
+                res["tags_made"], tfail = recreate_tags(part, tag_infos)
+                notes.extend(tfail)
+        res["new_id"] = id_value(cur["part"].Id)
+
+        if res["result_ok"] is False and not interactive:
+            tg.RollBack()
+            raise Skip("the other side didn't connect: {}".format(res["result_msg"]))
+        tg.Assimilate()
+    except Exception:
+        try:
+            if tg.HasStarted() and not tg.HasEnded():
+                tg.RollBack()
+        except Exception:
+            pass
+        raise
+    res["status"] = "partial" if res["result_ok"] is False else "swapped"
+    return res
+
+
+# ---- One valve: rotate/flip window -------------------------------------------------------------
 CH_PLUS = "Rotate +{} deg".format(ROTATE_STEP_DEG)
 CH_MINUS = "Rotate -{} deg".format(ROTATE_STEP_DEG)
 CH_FLIP = "Flip ends"
@@ -1280,7 +1530,7 @@ ORIENT_XAML = u"""
         WindowStyle="ToolWindow" ShowInTaskbar="False">
   <StackPanel Margin="10">
     <TextBlock TextWrapping="Wrap" Margin="0,0,0,8"
-               Text="Adjust the valve, then click Done. Drag this title bar to move the window."/>
+               Text="It already matches the old valve's rotation. Adjust if needed, then click Done. Drag this title bar to move the window."/>
     <Button x:Name="b_plus" Height="34" Margin="0,3" Click="on_plus"/>
     <Button x:Name="b_minus" Height="34" Margin="0,3" Click="on_minus"/>
     <Button x:Name="b_flip" Height="34" Margin="0,3" Click="on_flip" Content="Flip ends"/>
@@ -1347,100 +1597,455 @@ def ask_orientation():
             return CH_DONE
 
 
-while True:
-    pick = ask_orientation()
-    if not pick or pick == CH_DONE:
-        break
+def orientation_loop(cur, place_valve, remove_valve):
     try:
-        with revit.Transaction("Swap Valve - orientation"):
-            if pick == CH_FLIP:
-                other_end = 1 if cur["idx"] == 0 else 0
-                remove_valve()
-                place_valve(other_end)
-            else:
-                step = math.radians(ROTATE_STEP_DEG if pick == CH_PLUS else -ROTATE_STEP_DEG)
-                c = connector_by_id(cur["part"], cur["conn"])
-                DB.FabricationPart.RotateConnectedPartByConnector(doc, c, step)
+        uidoc.Selection.SetElementIds(List[DB.ElementId]([cur["part"].Id]))
+        uidoc.RefreshActiveView()
+    except Exception:
+        pass
+    while True:
+        pick = ask_orientation()
+        if not pick or pick == CH_DONE:
+            return
         try:
-            uidoc.Selection.SetElementIds(List[DB.ElementId]([cur["part"].Id]))
-            uidoc.RefreshActiveView()
-        except Exception:
-            pass
-    except Exception as ex:
-        ui_alert("Couldn't do that:\n{}".format(str(ex).strip().split("\n")[0]))
-
-# 4c. unpin, then connect the other side (stretching a straight pipe)
-unpinned = 0
-result_ok = None
-result_msg = ""
-try:
-    with revit.Transaction("Swap Valve - connect other side"):
-        for n in pinned_ids:
-            e = get_element(n)
-            if e is None:
-                continue
+            with Txn("Swap Valve - orientation"):
+                if pick == CH_FLIP:
+                    other_end = 1 if cur["idx"] == 0 else 0
+                    remove_valve()
+                    place_valve(other_end)
+                else:
+                    step = math.radians(ROTATE_STEP_DEG if pick == CH_PLUS else -ROTATE_STEP_DEG)
+                    c = connector_by_id(cur["part"], cur["conn"])
+                    DB.FabricationPart.RotateConnectedPartByConnector(doc, c, step)
             try:
-                if e.Pinned:
-                    e.Pinned = False
-                    unpinned += 1
+                uidoc.Selection.SetElementIds(List[DB.ElementId]([cur["part"].Id]))
+                uidoc.RefreshActiveView()
             except Exception:
                 pass
+        except Exception as ex:
+            ui_alert("Couldn't do that:\n{}".format(first_line(ex)))
 
-        if pmi_values and cur["part"] is not None:
-            copy_pmi(cur["part"])
 
-        other_nb = get_element(other_nb_id) if other_nb_id is not None else None
-        other_nconn = connector_by_id(other_nb, other_conn_id) if other_nb is not None else None
-        vfree = None
-        for c in get_connectors(cur["part"]):
-            if c.Id != cur["conn"]:
-                vfree = c
+# ---- The valve list ------------------------------------------------------------------------
+def build_catalog(config):
+    entries = []
+    for service in config.GetAllLoadedServices():
+        sname = service.Name
+        try:
+            palette_count = service.PaletteCount          # Revit 2021+
+            get_palette_name = service.GetPaletteName
+        except AttributeError:
+            palette_count = service.GroupCount            # older Revit versions
+            get_palette_name = service.GetGroupName
+        for g in range(palette_count):
+            gname = get_palette_name(g)
+            for b in range(service.GetButtonCount(g)):
+                try:
+                    button = service.GetButton(g, b)
+                    if button.IsAHanger or button.IsStraight:
+                        continue
+                except Exception:
+                    continue
+                entries.append(vp.Entry(sname, gname, button.Name, g, b, button))
+    return vp.Catalog(entries)
+
+
+PICKER_XAML = u"""
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Swap Valve - pick the new valve" Width="760" Height="640"
+        WindowStartupLocation="CenterScreen" ShowInTaskbar="False">
+  <Grid Margin="10">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <TextBlock x:Name="t_info" Grid.Row="0" TextWrapping="Wrap" Margin="0,0,0,8"/>
+    <DockPanel Grid.Row="1" Margin="0,0,0,6">
+      <TextBlock Text="Service:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+      <CheckBox x:Name="c_all" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="10,0,0,0"
+                Content="Every part, not just valves" Checked="on_change" Unchecked="on_change"/>
+      <ComboBox x:Name="c_service" SelectionChanged="on_change"/>
+    </DockPanel>
+    <DockPanel Grid.Row="2" Margin="0,0,0,6">
+      <TextBlock Text="Search:" VerticalAlignment="Center" Margin="0,0,9,0"/>
+      <TextBox x:Name="t_search" TextChanged="on_change" KeyDown="on_search_key"/>
+    </DockPanel>
+    <ListBox x:Name="l_items" Grid.Row="3" MouseDoubleClick="on_place"/>
+    <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+      <TextBlock Text="Double-click or Enter places it.  Next time: Shift+click Swap Valve repeats it."
+                 VerticalAlignment="Center" Foreground="Gray" Margin="0,0,12,0"/>
+      <Button x:Name="b_place" Content="Place" Width="90" Height="30" IsDefault="True" Click="on_place"/>
+      <Button Content="Cancel" Width="90" Height="30" Margin="8,0,0,0" IsCancel="True"/>
+    </StackPanel>
+  </Grid>
+</Window>
+"""
+
+
+class PickerWindow(forms.WPFWindow):
+    def __init__(self, catalog, recent, service, info):
+        forms.WPFWindow.__init__(self, PICKER_XAML, literal_string=True)
+        self.catalog = catalog
+        self.recent = recent
+        self.system = vp.system_of(service) if service else u""
+        self.chosen = None
+        self.rows = []
+        self.t_info.Text = info
+        choices = catalog.same_system_services(service) if service else []
+        if not choices:
+            choices = list(catalog.services)
+        self.c_service.ItemsSource = choices + [vp.ALL_SERVICES]
+        self.c_service.SelectedIndex = 0
+        self.refresh()
+        try:
+            self.t_search.Focus()
+        except Exception:
+            pass
+
+    def refresh(self):
+        choice = self.c_service.SelectedItem or vp.ALL_SERVICES
+        self.rows = vp.rows(self.catalog, self.recent, choice, self.system,
+                            self.t_search.Text or u"", not bool(self.c_all.IsChecked))
+        self.l_items.ItemsSource = [r[0] for r in self.rows]
+        for i, r in enumerate(self.rows):
+            if r[1] is not None:
+                self.l_items.SelectedIndex = i
                 break
 
-        if other_nb is None or other_nconn is None or vfree is None:
-            result_ok = None
-        elif vfree.IsConnected:
-            result_ok, result_msg = None, "the valve's other end is already connected."
+    def on_change(self, sender, args):
+        try:
+            self.refresh()
+        except Exception:
+            pass
+
+    def on_search_key(self, sender, args):
+        try:
+            if str(args.Key) == "Down":
+                self.l_items.Focus()
+        except Exception:
+            pass
+
+    def on_place(self, sender, args):
+        i = self.l_items.SelectedIndex
+        if i is None or i < 0 or i >= len(self.rows) or self.rows[i][1] is None:
+            return
+        self.chosen = self.rows[i][1]
+        self.Close()
+
+
+def classic_pick(catalog, service):
+    """The full grouped list (Ctrl+click), as in build 20."""
+    grouped_all, grouped_valves = {}, {}
+    lookup = {}
+    for e in catalog.entries:
+        if e.label in lookup:
+            continue
+        lookup[e.label] = e
+        grouped_all.setdefault(e.service, []).append(e.label)
+        if e.is_valve:
+            grouped_valves.setdefault(e.service, []).append(e.label)
+    for d in (grouped_all, grouped_valves):
+        for k in d:
+            d[k].sort()
+    grouped = grouped_valves if grouped_valves else grouped_all
+    other = u"<< Choose a different service >>"
+    show_all = u"<< Show every part, not just valves >>"
+    default = service if service in grouped else None
+    while True:
+        if default is not None and default in grouped:
+            items = [other] + ([show_all] if grouped is not grouped_all else [])
+            picked = ui_select(items + grouped[default], title="Swap Valve - {}".format(default),
+                               button_name="Place", multiselect=False, width=LIST_WIDTH, height=LIST_HEIGHT)
+            if not picked:
+                return None
+            if picked == show_all:
+                grouped = grouped_all
+                continue
+            if picked == other:
+                default = None
+                continue
         else:
-            result_ok, result_msg = connect_other(other_nb, other_nconn, vfree)
-except Exception as ex:
-    notes.append("Couldn't finish the other side: {}".format(str(ex).strip().split("\n")[0]))
+            picked = ui_select(grouped, title="Swap Valve - choose the new valve",
+                               group_selector_title="Service", button_name="Place", multiselect=False,
+                               width=LIST_WIDTH, height=LIST_HEIGHT)
+            if not picked:
+                return None
+        return lookup.get(picked)
 
-tg.Assimilate()
 
-# ---- 5. Report ---------------------------------------------------------------
+def choose_entry(catalog, recent, service, info):
+    """The new valve: Shift+click repeats the last one, Ctrl+click shows the old list, else the window."""
+    if _T is not None:
+        if _T.get("repeat_last"):
+            return vp.last_valve(catalog, _T.get("recent", [])), "repeat"
+        labels = [e.label for e in catalog.entries]
+        picked = _T["select"](labels)
+        for e in catalog.entries:
+            if e.label == picked:
+                return e, "test"
+        return None, "test"
+    if SHIFT:
+        e = vp.last_valve(catalog, recent)
+        if e is not None:
+            return e, "repeat"
+        info += u"\n(Shift+click repeats the last valve, but none is saved yet for this model.)"
+    if not CTRL:
+        try:
+            w = PickerWindow(catalog, recent, service, info)
+            w.ShowDialog()
+            return w.chosen, "window"
+        except Exception as ex:
+            try:
+                forms.toast("The new valve window didn't open ({}); showing the full list.".format(
+                    first_line(ex)), title=TITLE)
+            except Exception:
+                pass
+    return classic_pick(catalog, service), "list"
+
+
+# ---- Report: only when something didn't work -------------------------------------------------
+def write_report(entry, results, skipped, mode):
+    """Saves what happened to Documents\\CI Tools Snapshots. Returns the path or None."""
+    L = []
+    L.append(u"SWAP VALVE REPORT  {}  {}".format(BUILD, datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+    try:
+        L.append(u"Revit {}  | model: {}".format(doc.Application.VersionNumber, doc.Title))
+    except Exception:
+        pass
+    L.append(u"New valve: {}  | picked by: {}".format(entry.label if entry else u"-", mode))
+    L.append(u"Rules: {}".format(SERVICE_TYPE_RULES))
+    L.append(u"Swapped: {}  | not fully done: {}  | skipped: {}".format(
+        sum(1 for r in results if r["status"] == "swapped"),
+        sum(1 for r in results if r["status"] == "partial"), len(skipped)))
+    L.append(u"")
+    for r in list(results) + list(skipped):
+        if r["status"] == "swapped" and not r["notes"] and not r["pmi_failed"]:
+            continue
+        L.append(u"=== {} {}: {} ===".format(r["status"].upper(), r["old_id"], _u(r["old"])))
+        if r.get("reason"):
+            L.append(u"Reason: " + _u(r["reason"]))
+        if r.get("result_msg"):
+            L.append(u"Other side: " + _u(r["result_msg"]))
+        L.append(u"Attach side: " + _u(r.get("side", u"")))
+        L.extend(u"Note: " + _u(x) for x in r["notes"])
+        if r["pmi_failed"]:
+            L.append(u"PMI not copied: " + u"; ".join(_u(x) for x in r["pmi_failed"]))
+        L.append(u"--- log")
+        L.extend(_u(x) for x in r["log"])
+        L.append(u"--- before")
+        L.extend(r.get("before") or [])
+        if r.get("after"):
+            L.append(u"--- after")
+            L.extend(r["after"])
+        L.append(u"")
+    if _T is not None:
+        _T["report"] = L
+        return None
+    try:
+        folder = os.path.join(os.path.expanduser("~"), "Documents", "CI Tools Snapshots")
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        path = os.path.join(folder, "{} SwapValve report.txt".format(
+            datetime.datetime.now().strftime("%Y%m%d %H%M%S")))
+        f = open(path, "wb")
+        try:
+            f.write(u"\r\n".join(L).encode("utf-8"))
+        finally:
+            f.close()
+        return path
+    except Exception:
+        return None
+
+
+# ---- Main -----------------------------------------------------------------------------------
+SHIFT = bool(globals().get("__shiftclick__", False))
+CTRL = bool(globals().get("__forceddebugmode__", False))
+if _T is not None:
+    SHIFT = CTRL = False
+
+
+def is_fab_valve(e):
+    if not isinstance(e, DB.FabricationPart) or len(get_connectors(e)) != 2:
+        return False
+    st = (service_type(e) or "").strip().lower()
+    if st == "valve":
+        return True
+    try:
+        return VALVE_WORD in (e.Name or "").lower()
+    except Exception:
+        return False
+
+
+selected = [doc.GetElement(i) for i in uidoc.Selection.GetElementIds()]
+selected = [e for e in selected if e is not None]
+if not selected:
+    ui_alert("Select the valve you're replacing first (or several valves).", exitscript=True)
+if len(selected) == 1:
+    valves = selected
+else:
+    valves = [e for e in selected if is_fab_valve(e)]
+ignored = len(selected) - len(valves)
+if not valves:
+    ui_alert("None of the {} selected elements is a fabrication valve.".format(len(selected)), exitscript=True)
+BATCH = len(valves) > 1
+
+config = DB.FabricationConfiguration.GetFabricationConfiguration(doc)
+if config is None:
+    ui_alert("No fabrication configuration is loaded in this model.", exitscript=True)
+catalog = build_catalog(config)
+if not catalog.entries:
+    ui_alert("No fabrication service buttons are loaded.", exitscript=True)
+
+# the service most of the selected valves are in
+counts = {}
+for v in valves:
+    try:
+        counts[v.ServiceName] = counts.get(v.ServiceName, 0) + 1
+    except Exception:
+        pass
+home_service = None
+if counts:
+    home_service = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+    if home_service not in catalog.services:
+        home_service = None
+
+recent = vp.load_recent() if _T is None else []
+if BATCH:
+    info = u"Replacing {} valves{}. Pick the new valve once; each one is placed at its own size.".format(
+        len(valves), u" (mostly {})".format(home_service) if home_service else u"")
+else:
+    info = u"Replacing: {} ({} in){}".format(
+        describe(valves[0]), max([inches(diameter(c)) for c in get_connectors(valves[0])] or [0]),
+        u"  in  {}".format(home_service) if home_service else u"")
+entry, pick_mode = choose_entry(catalog, recent, home_service, info)
+if entry is None:
+    if _T is not None:
+        _T["final"] = "no valve picked"
+        raise SystemExit("no valve picked")
+    script.exit()
+picked_label = entry.label
+
+results, skipped = [], []
+new_ids = []
+outer = None
+if BATCH:
+    outer = DB.TransactionGroup(doc, "{} ({} valves)".format(TITLE, len(valves)))
+    outer.Start()
 try:
-    uidoc.Selection.SetElementIds(List[DB.ElementId]([cur["part"].Id]))
+    for v in valves:
+        old_id = id_value(v.Id)
+        old = get_element(old_id)
+        rec = {"old_id": old_id, "old": describe(v), "status": "skipped", "reason": "", "log": [],
+               "notes": [], "pmi_failed": [], "pmi_copied": [], "side": "", "before": []}
+        if old is None:
+            rec["reason"] = "it no longer exists (an earlier swap in this batch replaced it)."
+            skipped.append(rec)
+            continue
+        if BATCH and entry.system and vp.system_of(getattr(old, "ServiceName", "")) not in ("", entry.system):
+            rec["reason"] = "it's on {}, and the new valve is {}.".format(
+                vp.system_of(old.ServiceName), entry.system)
+            skipped.append(rec)
+            continue
+        try:
+            r = swap_one(old, entry, not BATCH)
+            r["log"], r["notes"] = list(stretch_log), list(notes)
+            results.append(r)
+            if r["new_id"] is not None:
+                new_ids.append(r["new_id"])
+        except Skip as sk:
+            rec["reason"] = str(sk)
+            rec["log"], rec["notes"] = list(stretch_log), list(notes)
+            skipped.append(rec)
+        except SystemExit:
+            raise
+        except Exception as ex:
+            rec["reason"] = "unexpected error: {}".format(first_line(ex))
+            rec["log"] = list(stretch_log) + traceback.format_exc().split("\n")
+            rec["notes"] = list(notes)
+            skipped.append(rec)
+finally:
+    if outer is not None:
+        try:
+            if outer.HasStarted() and not outer.HasEnded():
+                outer.Assimilate()
+        except Exception:
+            pass
+
+# remember the valve for next time (and for Shift+click)
+if results and _T is None:
+    vp.save_recent(vp.add_recent(recent, entry))
+
+# selection: skipped valves (to fix by hand), otherwise the new valves
+try:
+    sel = [s["old_id"] for s in skipped if get_element(s["old_id"]) is not None] or new_ids
+    uidoc.Selection.SetElementIds(List[DB.ElementId]([DB.ElementId(n) for n in sel]))
 except Exception:
     pass
 
-msg = "Placed: {}\nRemoved the old valve and {} joint(s) (kept {} on the side you attached to). Unpinned {} element(s).".format(
-    picked_label.split(" | ")[-1], len(all_joint_ids), len(keep_joint_ids), unpinned)
-if result_ok:
-    msg += "\nConnected the other side to the new valve. " + result_msg
-elif result_ok is False:
-    msg += "\nDidn't connect the other side: {}".format(result_msg)
-    msg += "\nIt's unpinned so you can finish by hand."
-    if stretch_log and _T is None:
-        output = script.get_output()
-        output.print_md("### Swap Valve - what was tried on the other side")
-        for line in stretch_log:
-            output.print_md("- " + line)
-        msg += "\n(The attempts are logged in the output window.)"
-elif result_msg:
-    msg += "\nNo connection made on the other side: {}".format(result_msg)
+trouble = bool(skipped) or any(r["status"] != "swapped" or r["notes"] or r["pmi_failed"] for r in results)
+for r in results:
+    if r["status"] != "swapped" or r["notes"]:
+        try:
+            r["after"] = snapshot_lines([e for e in [get_element(r["new_id"])] if e is not None])
+        except Exception:
+            pass
+rp = write_report(entry, results, skipped, pick_mode) if trouble else None
+
+# ---- Final message ----------------------------------------------------------------------------
+name = entry.name
+if not BATCH and results:
+    r = results[0]
+    msg = "Placed: {}".format(name)
+    if r["result_ok"]:
+        msg += "\nConnected the other side. " + r["result_msg"]
+    elif r["result_ok"] is False:
+        msg += "\nDidn't connect the other side: {}\nIt's unpinned so you can finish by hand.".format(r["result_msg"])
+    elif r["result_msg"]:
+        msg += "\nNo connection made on the other side: {}".format(r["result_msg"])
+    else:
+        msg += "\nThere was no other side to connect."
+    if r["pmi_copied"] or r["pmi_failed"]:
+        msg += "\nPMI values copied ({}): {}".format(len(r["pmi_copied"]), ", ".join(r["pmi_copied"]) or "none")
+        if r["pmi_failed"]:
+            msg += "\nPMI values NOT copied: " + "; ".join(r["pmi_failed"])
+    if r["tags_made"]:
+        msg += "\nTags re-created: {}".format(r["tags_made"])
+    if r["notes"]:
+        msg += "\n\n" + "\n".join(r["notes"])
+elif not BATCH and skipped:
+    msg = "Nothing was changed: {}".format(skipped[0]["reason"])
 else:
-    msg += "\nThere was no other side to connect."
-if pmi_values:
-    msg += "\nPMI values copied ({}): {}".format(len(pmi_copied), ", ".join(pmi_copied) or "none")
-    if pmi_failed:
-        msg += "\nPMI values NOT copied: " + "; ".join(pmi_failed)
-if notes:
-    msg += "\n\n" + "\n".join(notes)
-rp = write_report(msg.replace("\n", " | "))
+    done = sum(1 for r in results if r["status"] == "swapped")
+    msg = "Swapped {} of {} valves to {}.".format(done, len(valves), name)
+    pm = sum(len(r["pmi_copied"]) for r in results)
+    tg_ = sum(r.get("tags_made", 0) for r in results)
+    msg += "\nPMI values copied: {}. Tags re-created: {}.".format(pm, tg_)
+    if ignored:
+        msg += "\nIgnored {} selected element(s) that aren't valves.".format(ignored)
+    if skipped:
+        msg += "\n\nSkipped {} (left as they were, now selected):".format(len(skipped))
+        for s in skipped[:SKIP_LIST_MAX]:
+            msg += "\n- {} (id {}): {}".format(s["old"], s["old_id"], s["reason"])
+        if len(skipped) > SKIP_LIST_MAX:
+            msg += "\n- ...and {} more (see the report)".format(len(skipped) - SKIP_LIST_MAX)
+    issues = [r for r in results if r["notes"] or r["pmi_failed"]]
+    if issues:
+        msg += "\n\n{} swapped valve(s) have notes in the report.".format(len(issues))
 if rp:
-    msg += "\n\nReport saved (send me this file if anything is off):\n" + rp
+    msg += "\n\nReport saved (send it to Claude if something is off):\n" + rp
+
 if _T is not None:
     _T["final"] = msg
-else:
+    _T["results"] = results
+    _T["skipped"] = skipped
+elif trouble or BATCH:
     forms.alert(msg + "\n\n[" + BUILD + "]", title=TITLE)
+else:
+    try:
+        forms.toast(msg, title=TITLE)
+    except Exception:
+        forms.alert(msg + "\n\n[" + BUILD + "]", title=TITLE)

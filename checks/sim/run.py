@@ -9,6 +9,8 @@ try:
     builtins.unicode = str      # CPython 3: the scripts are IronPython 2.7 code
 except ImportError:
     pass                        # IronPython 2.7 already has unicode
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
 import pyrevit
 
 shift = "--shift" in sys.argv
@@ -17,7 +19,7 @@ try:
     runpy.run_path(sys.argv[1], init_globals={"__shiftclick__": shift}, run_name="__main__")
 except SystemExit as ex:
     print("script stopped:", ex)
-left = len(pyrevit._doc._els)
+left = len(pyrevit._doc._els) + len(pyrevit._doc._tags)
 handlers = len(pyrevit._doc.Application.FailuresProcessing.handlers)
 last = pyrevit.ALERTS[-1] if pyrevit.ALERTS else ""
 m = re.search(r"(\d+) of (\d+) cases passed", last)
