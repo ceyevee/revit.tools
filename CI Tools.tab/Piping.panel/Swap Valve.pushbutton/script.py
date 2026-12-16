@@ -18,7 +18,7 @@ import ci_valvepicker as vp
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Swap Valve"
-BUILD = "build 21 (many valves at once; new picker; matches rotation; plugs and caps follow; tags re-created)"
+BUILD = "build 21.1 (many valves at once; new picker; matches rotation; plugs and caps follow; tags re-created)"
 JOINT_PARAM = "eM_Service Type"   # parameter that marks an element as a joint
 # What to do with a part of each service type that sits between the valve and the pipe/fitting:
 #   "delete"       - auto-generated joint: deleted on both sides (Revit re-adds it when connecting)
@@ -115,12 +115,20 @@ def inches(feet):
 
 
 def describe(element):
-    cat = element.Category.Name if element.Category else "element"
+    """Readable name: a fab part's product description (its Name is often just 'Default')."""
     name = ""
     try:
-        name = element.Name
+        name = element.ProductLongDescription or ""
     except Exception:
-        pass
+        name = ""
+    if not name.strip():
+        try:
+            name = element.Name
+        except Exception:
+            name = ""
+    if name and name.strip() and name.strip() != "Default":
+        return name.strip()
+    cat = element.Category.Name if element.Category else "element"
     return "{} {}".format(cat, name).strip()
 
 

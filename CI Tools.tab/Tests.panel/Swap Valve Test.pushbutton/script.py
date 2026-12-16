@@ -15,7 +15,7 @@ from System.Collections.Generic import List
 from pyrevit import revit, DB, forms, script
 
 TITLE = "Swap Valve Test"
-TEST_BUILD = "test 5"
+TEST_BUILD = "test 6"
 
 # ---- What to test -----------------------------------------------------------
 # Services in Chris's config (names as Revit lists them). Missing ones are reported and skipped.
@@ -891,6 +891,15 @@ def run_case(case):
         t.Commit()
         res["pmi_set"] = sorted(pmi.keys())
         res["tag"] = u"tagged" if tag_head is not None else u"not tested: " + u(tag_why)
+        if tag_head is not None:
+            # compare with where Revit actually put the old tag's head, not the point given to Create
+            try:
+                placed = tags_on(old)[0].TagHeadPosition
+                res["tag"] = u"tagged; Revit put the head {} in from the point asked".format(
+                    inch(placed.DistanceTo(tag_head)))
+                tag_head = placed
+            except Exception as ex:
+                res["tag"] = u"tagged; couldn't read the old tag's head: {}".format(first_line(ex))
 
         max_id = max(id_value(e.Id) for e in reachable(p1).values())
         before_failures = len(failure_log)
