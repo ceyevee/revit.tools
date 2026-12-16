@@ -23,7 +23,7 @@ sv="CI Tools.tab/Tests.panel/Swap Valve Test.pushbutton/script.py"
 pycheck="dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll"
 for engine in ironpython cpython; do
     simhome="$(mktemp -d)"
-    for args in "--expect 12" "--expect 12" "--shift --expect 70"; do   # quick, quick from saved plan, full
+    for args in "--expect 17" "--expect 17" "--shift --expect 75"; do   # quick, quick from saved plan, full
         echo "-- $engine $args"
         if [ "$engine" = ironpython ]; then
             # IronPython 2.7.12 with the real .NET System namespace, like pyRevit

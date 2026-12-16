@@ -99,13 +99,7 @@ path = os.path.join(tempfile.mkdtemp(), u"sub", u"recent.json")
 check("save", vp.save_recent(recent, path), path)
 back = vp.load_recent(path)
 check("load round trip", [d["name"] for d in back] == [d["name"] for d in recent], back)
-check("last valve skips ones not loaded here",
-      vp.last_valve(cat, [recent[1]] + recent).key == cat.entries[7].key, vp.last_valve(cat, recent))
-check("last valve none", vp.last_valve(cat, [{"service": u"x", "palette": u"y", "name": u"z"}]) is None)
 mixed = [cat.entries[7].to_json(), cat.entries[8].to_json(), cat.entries[5].to_json(), cat.entries[0].to_json()]
-check("last valve of a system (Shift+click per system)",
-      vp.last_valve(cat, mixed, u"HHWS").key == cat.entries[5].key, vp.last_valve(cat, mixed, u"HHWS"))
-check("last valve of a system with none saved", vp.last_valve(cat, mixed[:2], u"CHWS") is None)
 first = [r for r in vp.rows(cat, mixed, HS, u"HHWS") if r[1] is not None][0]
 check("the window highlights the newest valve of this system (Enter repeats it)",
       first[1].key == cat.entries[5].key, first[0])
@@ -113,6 +107,24 @@ bad = os.path.join(tempfile.mkdtemp(), u"bad.json")
 open(bad, "w").write("not json")
 check("bad file loads as empty", vp.load_recent(bad) == [])
 check("missing file loads as empty", vp.load_recent(bad + u"x") == [])
+
+# systems: whole first word, short names as Revit parts show them, lazily read services
+check("system of a short name", vp.system_of(u"CHWR (CU Solder Nibco x BW Weld Bend)") == u"CHWR")
+check("system with no space before (", vp.system_of(u"Plumbing: DHWR(CU)") == u"DHWR", vp.system_of(u"Plumbing: DHWR(CU)"))
+check("short name", vp.short_name(HS) == u"HHWS (CU Soldered Nibco)", vp.short_name(HS))
+DW = u"Plumbing - Water: DHW (CU Soldered Nibco)"
+DR = u"Plumbing - Water: DHWR (CU Soldered Nibco)"
+lazy = vp.Catalog([E(DW, u"Valves", u"Ball Valve", 1, 0)], services=[HS, HP, DR, DW, HR])
+check("all service names known before their buttons are read", lazy.services == [HS, HP, DR, DW, HR], lazy.services)
+check("DHW never lists DHWR", lazy.services_of(u"DHW") == [DW], lazy.services_of(u"DHW"))
+check("DHWR never lists DHW", lazy.services_of(u"dhwr") == [DR], lazy.services_of(u"dhwr"))
+check("a part's short service name finds its full name, first in the list",
+      lazy.same_system_services(u"HHWS (CU Viega ProPress)") == [HP, HS], lazy.same_system_services(u"HHWS (CU Viega ProPress)"))
+check("the abbreviation decides the system",
+      lazy.same_system_services(u"DHW (CU Soldered Nibco)", u"DHW") == [DW], lazy.same_system_services(u"DHW (CU Soldered Nibco)", u"DHW"))
+lazy.add([E(HS, u"Valves", u"V1", 2, 0), E(DW, u"Valves", u"Ball Valve", 1, 0)])
+check("adding entries later skips duplicates", len(lazy.entries) == 2 and lazy.services == [HS, HP, DR, DW, HR],
+      (len(lazy.entries), lazy.services))
 
 if fails:
     print("PICKER FAIL")

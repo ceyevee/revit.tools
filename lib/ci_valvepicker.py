@@ -22,12 +22,25 @@ def _u(v):
 
 
 def system_of(service_name):
-    """'Mechanical Piping: HHWS (CU Soldered Nibco)' -> 'HHWS'. '' if it can't be told."""
+    """'Mechanical Piping: HHWS (CU Soldered Nibco)' -> 'HHWS'. '' if it can't be told.
+    The whole first word, so 'DHWR (...)' is DHWR and never DHW: compare systems with ==."""
     t = _u(service_name or u"")
     if u":" in t:
         t = t.split(u":", 1)[1]
-    t = t.strip()
-    return t.split(u" ")[0].strip().upper() if t else u""
+    t = t.replace(u"(", u" ").strip()
+    return t.split()[0].strip().upper() if t else u""
+
+
+def short_name(service_name):
+    """'Mechanical Piping: HHWS (CU Soldered Nibco)' -> 'HHWS (CU Soldered Nibco)' (what a part's
+    ServiceName shows in Revit)."""
+    t = _u(service_name or u"")
+    return t.split(u":", 1)[1].strip() if u":" in t else t.strip()
+
+
+def same_service(a, b):
+    """True when two service names are the same service, full ('Group: name') or short."""
+    return bool(a) and bool(b) and short_name(a) == short_name(b)
 
 
 class Entry(object):
@@ -57,13 +70,20 @@ class Entry(object):
 
 
 class Catalog(object):
-    def __init__(self, entries):
-        self.entries = list(entries)
+    """The buttons the window can show. services: every loaded service name (in config order),
+    even ones whose buttons aren't read yet; read_systems() reads them a system at a time."""
+    def __init__(self, entries, services=None):
+        self.entries = []
         self.by_key = {}
-        for e in self.entries:
-            self.by_key.setdefault(e.key, e)
-        self.services = []
-        for e in self.entries:
+        self.services = [_u(x) for x in services] if services is not None else []
+        self.add(entries)
+
+    def add(self, entries):
+        for e in entries:
+            if e.key in self.by_key:
+                continue
+            self.by_key[e.key] = e
+            self.entries.append(e)
             if e.service not in self.services:
                 self.services.append(e.service)
 
@@ -74,11 +94,22 @@ class Catalog(object):
         except Exception:
             return None
 
-    def same_system_services(self, service):
-        """Services of the same system as `service`, that one first, then by name."""
-        sysname = system_of(service)
-        others = sorted(s for s in self.services if s != service and sysname and system_of(s) == sysname)
-        return ([service] if service in self.services else []) + others
+    def services_of(self, system):
+        """Every service of this system (exact system word, so DHW never lists DHWR)."""
+        system = _u(system or u"").strip().upper()
+        return [x for x in self.services if system and system_of(x) == system]
+
+    def same_system_services(self, service, system=None):
+        """Services of the same system as `service`, that one first, then by name. `service` may be
+        the short name a part shows; system (e.g. from eM_Service Abbreviation) wins when given."""
+        full = None
+        for x in self.services:
+            if same_service(x, service):
+                full = x
+                break
+        sysname = _u(system or u"").strip().upper() or system_of(service)
+        others = sorted(x for x in self.services_of(sysname) if x != full)
+        return ([full] if full is not None else []) + others
 
 
 def matches(entry, query):
@@ -182,13 +213,3 @@ def save_recent(recent, path=None):
         return True
     except Exception:
         return False
-
-
-def last_valve(catalog, recent, system=None):
-    """The newest recent valve that is loaded in this model (for Shift+click), or None.
-    With system: the newest one of that system."""
-    for saved in recent or []:
-        e = catalog.find(saved)
-        if e is not None and (not system or e.system == system):
-            return e
-    return None

@@ -55,10 +55,22 @@ The repo root IS the extension folder: pyRevit clones it into
   `%APPDATA%\CI Tools\SwapValve recent.json`. Shift+click = last valve of that system, Ctrl+click = old list (optional).
   Test hooks: `__ci_test__` select / loop_ids / schedule / recent / repeat_last; results come back in
   results / skipped / looped / shown / pick_systems.
-- Swap Valve Test cases (test 7): same/ends/cross/reducer, plus plug and cap on a tee branch, rotation 0/45/90/180,
-  tag check on every single case (when the model has a fab pipework tag type), and three multi-valve cases: schedule
-  batch (quick 3, full 5 and 20) + 1 other-system valve whose window is cancelled + a pipe to ignore; batch of 2 then
-  clicks incl. a new system; clicks from nothing selected incl. a new system. Sim counts: quick 12, full 70.
+- Swap Valve build 22.1 (2026-12-16, from Chris's hands-on test): the system is eM_Service Abbreviation EXACTLY
+  (e.g. CHWR), falling back to the first word of the service name; services match by that whole word, never
+  "contains" (DHW vs DHWR, HWS vs HHWS). A part's ServiceName in Revit is SHORT ("CHWR (CU ...)"), the config's
+  service Name is "Mechanical Piping: CHWR (CU ...)": compare with vp.same_service / short_name. Only the
+  services of the systems being swapped are read (ValveList), the rest only for "All services". A valve is its
+  two in-line ends (inline_pair): an extra side port (Milwaukee ML233E lug valve: 1 in, type None) is ignored
+  if open, and the valve is skipped if it's connected. Every fab part's Name is "Default": use describe().
+  A pinned dead-end plug/cap is unpinned, slid, pinned again. A valve with nothing connected is swapped in
+  place (centered, roll matched with ElementTransformUtils.RotateElement). Skips show an OK box (toasts may
+  never appear on Chris's PC). Shift/Ctrl modifiers removed.
+- Swap Valve Test cases (test 8): same/ends/cross/reducer, plug and cap on a tee branch (+ one with the plug
+  pinned), rotation 0/45/90/180, side-port valve both ways + one with its side port connected (clicked, must be
+  skipped; not run if Revit won't connect to the port), a valve with nothing connected, tag check on every
+  single case, a window check on every case (opens on the valve's own service, only its system), and three
+  multi-valve cases (schedule batch, batch then clicks, clicks from nothing selected). Test clicks go through
+  the real click filter. Sim counts: quick 17, full 75. The sim uses Revit's short ServiceName.
 - Confirmed in Revit 2024 (run 5, build 21.1): GetTransform shows roll; RotateConnectedPartByConnector's sign is
   opposite to ours (Swap Valve measures and corrects either way); a leader tag's head lands away from the point
   given to IndependentTag.Create, so set TagHeadPosition after creating.

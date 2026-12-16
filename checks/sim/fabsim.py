@@ -144,7 +144,11 @@ class Dim(object):
 class FabricationPart(object):
     def __init__(s, doc, button, d):
         s._id = ElementId(doc._next()); s._deleted = False; s.Pinned = False; s._btn = button
-        s.ServiceId = button.ServiceId; s.ServiceName = button._service.Name
+        s.ServiceId = button.ServiceId
+        # Like Revit: a part shows the service name without its group ("CHWR (CU ...)"), not the
+        # config's "Mechanical Piping: CHWR (CU ...)" (Chris's runs 2026-12-16).
+        full = button._service.Name
+        s.ServiceName = full.split(":", 1)[1].strip() if ":" in full else full
         s.ServiceAbbreviation = button._service.Abbreviation
         s.ProductLongDescription = button.Name; s.Name = button.Name
         s.Category = type("Cat", (), {"Name": "MEP Fabrication Pipework"})()
@@ -181,10 +185,17 @@ class FabricationPart(object):
             s.Location = LocationPoint()
         else:
             # valves: a length of their own, so a swap changes the length to make up
-            s._conns = two(0.4 + (sum(ord(ch) for ch in button.Name) % 7) * 0.05)
+            L = 0.4 + (sum(ord(ch) for ch in button.Name) % 7) * 0.05
+            s._conns = two(L)
+            if kind == "valve3":
+                # like Chris's Milwaukee ML233E (LUG): a third, 1 in side connector of type None
+                s._conns.append(Connector(s, 2, XYZ(L / 2.0, 0.35, 0), XYZ(0, 1, 0), 0.5 / 12, 0))
             s.Location = LocationPoint()
-        s._params = {"eM_Service Type": Param("eM_Service Type", StorageType.String, None, True)}
-        if kind == "valve":
+        s._params = {"eM_Service Type": Param("eM_Service Type", StorageType.String, None, True),
+                     "eM_Service Abbreviation": Param("eM_Service Abbreviation", StorageType.String,
+                                                      button._service.Abbreviation, True),
+                     "eM_Service Name": Param("eM_Service Name", StorageType.String, s.ServiceName, True)}
+        if kind in ("valve", "valve3"):
             for n in ("PMI Valve#", "PMI Area Served", "PMI Comments", "PMI Location"):
                 s._params[n] = Param(n, StorageType.String, None)
         doc._els[s.Id.Value] = s
@@ -325,6 +336,9 @@ class ElementTransformUtils(object):
     @staticmethod
     def MoveElements(doc, ids, v):
         moved = set(i.Value for i in ids)
+        if any(doc._els[i.Value].Pinned for i in ids):
+            # Revit's behavior here isn't confirmed; Swap Valve unpins before moving, so refuse
+            raise Exception("sim: can't move a pinned element")
         for i in ids:
             doc._els[i.Value]._translate(v)
         for i in ids:
@@ -337,6 +351,25 @@ class ElementTransformUtils(object):
                         o.Origin = o.Origin.Add(v)   # the straight stretches behind
                     else:
                         c.DisconnectFrom(o)
+
+
+    @staticmethod
+    def RotateElement(doc, eid, line, ang):
+        """Right-hand turn about the line. Connections to parts that don't turn along are dropped."""
+        p = doc._els[eid.Value]
+        if p.Pinned:
+            raise Exception("sim: can't rotate a pinned element")
+        p._rotate(line._o, line._d, ang)
+        for c in p._conns:
+            for o in list(c.refs):
+                if o.Origin.DistanceTo(c.Origin) > 0.002 or o._z.DotProduct(c._z) > -0.999:
+                    c.DisconnectFrom(o)
+
+
+class Line(object):
+    @staticmethod
+    def CreateUnbound(origin, direction):
+        ln = Line(); ln._o = origin; ln._d = direction.Normalize(); return ln
 
 
 class Button(object):
@@ -392,7 +425,7 @@ CONN_NAMES = {1: ("Grooved Ends", "Grooved End"), 2: ("Victaulic Ends", "Vic Gro
               14: ("Threaded Ends", "Male Pipe Thread"), 0: ("", "None"),
               50: ("Fitting", "Matching End")}
 TYPE_NAMES = {1: "Pipework", 2: "Valve", 3: "Joint", 4: "Coupling", 6: "Weld"}
-KIND_TYPE = {"straight": 1, "valve": 2, "joint": 3, "coupling": 4, "reducer": 1, "bolts": 1,
+KIND_TYPE = {"straight": 1, "valve": 2, "valve3": 2, "joint": 3, "coupling": 4, "reducer": 1, "bolts": 1,
              "adapter": 1, "weld": 6, "tee": 1, "plug": 1, "cap": 1}
 CHAIN_KINDS = ("joint", "coupling", "bolts", "adapter", "weld")
 
@@ -462,8 +495,8 @@ def build_config():
         else:
             s.add("Fittings", "Threaded Plug", "plug", (14, 0))
         s.add("Fittings", "Cap", "cap", (50,))
-        for name_, ends in valves:
-            s.add("Valves", name_, "valve", ends)
+        for v_ in valves:
+            s.add("Valves", v_[0], v_[2] if len(v_) > 2 else "valve", v_[1])
         s.add("Valves", "Broken Valve", "valve", (1, 1))
         made = {}
         for key, chain in rules.items():
@@ -477,8 +510,10 @@ def build_config():
         cfg._services.append(s)
 
     lug = ("LD-2000 Butterfly Valve", (9, 9))
+    lug3 = ("Milwaukee Butterfly Valve for Potable Water ML233E (LUG)", (9, 9), "valve3")
     svc("Mechanical Piping: CHWS (CS Grooved Victaulic)", "CHWS", (1, 1),
-        [lug, ("Aquanomix AX2WV Series 2-Way Butterfly Valve", (9, 9)), ("VIC-300 Butterfly Valve Lever Lock", (2, 2))],
+        [lug, ("Aquanomix AX2WV Series 2-Way Butterfly Valve", (9, 9)), ("VIC-300 Butterfly Valve Lever Lock", (2, 2)),
+         lug3],
         RULES["grooved"], ("125# Flanged Cast Iron Concentric Reducer", (50, 1)))
     svc("Mechanical Piping: CHWS (CU Victaulic)", "CHWS", (11, 11),
         [("Milwaukee Bronze 2-Piece Ball Valve UPBA450 (CxC)", (5, 5)),
@@ -501,8 +536,13 @@ def build_config():
     svc("Mechanical Piping: HHWS (CU Solder Nibco x BW Weld Bend)", "HHWS",
         lambda d: (12, 12) if d >= 2.5 / 12 else (4, 4),
         [("S-585-70 Ball Valve", (5, 5)), ("Apollo 77-200 Full Port Soldered End Ball Valve", (5, 5)),
-         ("T-585-70 Ball Valve", (8, 8)), lug, ("Aquanomix AX2WV Series 2-Way Butterfly Valve", (9, 9))],
+         ("T-585-70 Ball Valve", (8, 8)), lug, ("Aquanomix AX2WV Series 2-Way Butterfly Valve", (9, 9)), lug3],
         RULES["solder"], ("Concentric Reducer", (50, 4)))
+    # DHW and DHWR: a plain "contains DHW" would mix them up (not in the test's service list)
+    for sys_ in ("DHWR", "DHW"):
+        svc("Plumbing - Water: %s (CU Soldered Nibco)" % sys_, sys_, (4, 4),
+            [("Milwaukee Bronze 2-Piece Ball Valve UPBA450 (CxC)", (5, 5))], RULES["solder"],
+            ("600 Reducing Coupling CxC", (50, 4)))
     svc("Mechanical Piping: CWS (CU Soldered Nibco)", "CWS", (4, 4),
         [("Milwaukee Bronze 2-Piece Ball Valve UPBA450 (CxC)", (5, 5))], RULES["solder"],
         ("600 Reducing Coupling CxC", (50, 4)))
