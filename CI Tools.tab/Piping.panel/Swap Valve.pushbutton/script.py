@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 __title__ = "Swap\nValve"
-__doc__ = ("Select the OLD valve (or many valves), then click. Pick the new valve once: it replaces each "
-           "old one at the same size and rotation, keeps the PMI values and tags, and connects both "
-           "sides (a straight pipe is stretched; a plug or cap is slid onto the new valve). After one valve, "
-           "click the next valves to keep swapping (Esc stops).\n"
-           "Shift+click: use the last valve again, no window. Ctrl+click: the old full list.")
+__doc__ = ("Click it. With valves selected (in the model or as schedule rows) they are all swapped "
+           "(one undo); with nothing selected, click the valves to swap. Pick the new valve once per "
+           "system: it replaces each old one at the same size and rotation, keeps the PMI values and "
+           "tags, and connects both sides. Then keep clicking valves; Esc stops.")
 
 from System.Collections.Generic import List
 import math
@@ -12,13 +11,12 @@ import os
 import datetime
 import traceback
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
-from Autodesk.Revit.Exceptions import OperationCanceledException
 from pyrevit import revit, DB, forms, script
 import ci_valvepicker as vp
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Swap Valve"
-BUILD = "build 21.1 (many valves at once; new picker; matches rotation; plugs and caps follow; tags re-created)"
+BUILD = "build 22 (one click: selected valves or click them; window once per system; all automatic)"
 JOINT_PARAM = "eM_Service Type"   # parameter that marks an element as a joint
 # What to do with a part of each service type that sits between the valve and the pipe/fitting:
 #   "delete"       - auto-generated joint: deleted on both sides (Revit re-adds it when connecting)
@@ -32,7 +30,6 @@ SIZE_TOL_FT = 0.002               # diameters closer than this (feet) count as t
 VALVE_WORD = "valve"              # the list shows only palettes/buttons with this word in the name
 LIST_WIDTH = 900                  # size of the old (Ctrl+click) valve list window
 LIST_HEIGHT = 700
-ROTATE_STEP_DEG = 45              # each Rotate click turns the valve by this much
 ROLL_TOL_DEG = 0.5                # rotation closer than this counts as matched
 GAP_TOL_FT = 0.002                # connectors closer than this (feet) count as touching
 LATERAL_TOL_FT = 0.01             # how far the valve may sit off the pipe's centerline
@@ -163,30 +160,6 @@ def far_side(vconn):
             return None
         cur = others[0]
     return None
-
-
-def pick_condition(button, dia_ft):
-    """Index of the button condition whose size range contains dia_ft (feet, then inches)."""
-    unrestricted = None
-    try:
-        count = button.ConditionCount
-    except Exception:
-        return 0
-    for i in range(count):
-        try:
-            if button.IsUnrestrictedCondition(i) and unrestricted is None:
-                unrestricted = i
-        except Exception:
-            pass
-        try:
-            lo = button.GetConditionLowerValue(i)
-            hi = button.GetConditionUpperValue(i)
-        except Exception:
-            continue
-        for d in (dia_ft, dia_ft * 12.0):
-            if lo - 1e-6 <= d < hi + 1e-6:
-                return i
-    return unrestricted if unrestricted is not None else 0
 
 
 def fit_size(part, conn_id, target_dia):
@@ -1008,53 +981,6 @@ def auto_side(classes):
     return 0
 
 
-class SideFilter(ISelectionFilter):
-    """Only lets you click the old valve, its joints, or the elements next to them."""
-    def __init__(self, allowed):
-        self.allowed = allowed
-
-    def AllowElement(self, e):
-        return id_value(e.Id) in self.allowed
-
-    def AllowReference(self, r, p):
-        return False
-
-
-def side_for_click(old, sides, element, point):
-    """Which side did the click belong to? Returns an index into sides or None."""
-    eid = id_value(element.Id)
-    for i, s in enumerate(sides):
-        if eid == id_value(s["nb"].Id) or any(eid == id_value(j.Id) for j in s["joints"]):
-            return i
-    if eid == id_value(old.Id):
-        best, best_d = None, None
-        for i, s in enumerate(sides):
-            d = s["vc"].Origin.DistanceTo(point)
-            if best is None or d < best_d:
-                best, best_d = i, d
-        return best
-    return None
-
-
-def click_side(old, sides):
-    allowed = set([id_value(old.Id)])
-    for s in sides:
-        allowed.add(id_value(s["nb"].Id))
-        for j in s["joints"]:
-            allowed.add(id_value(j.Id))
-    while True:
-        try:
-            ref = uidoc.Selection.PickObject(
-                ObjectType.Element, SideFilter(allowed),
-                "Click the old valve near the end you want to attach to, "
-                "or click the pipe/fitting/joint on that side")
-        except OperationCanceledException:
-            script.exit()
-        i = side_for_click(old, sides, doc.GetElement(ref.ElementId), ref.GlobalPoint)
-        if i is not None:
-            return i
-
-
 # ---- Rotation: which way the old valve's stem points around the pipe ------------------------
 BASIS_NAMES = ("BasisZ", "BasisY", "BasisX")
 
@@ -1304,7 +1230,7 @@ class Txn(object):
         return False
 
 
-def swap_one(old, entry, interactive):
+def swap_one(old, entry):
     """Replace one valve. Returns a result dict. Raises Skip (nothing changed) when it can't."""
     del stretch_log[:]
     del notes[:]
@@ -1330,12 +1256,8 @@ def swap_one(old, entry, interactive):
         si = auto                     # never attach to a free plug/cap side
         stretch_log.append("Attach side chosen automatically: the other side is a free part ({}).".format(
             describe(sides[1 - si]["nb"])))
-    elif not interactive:
-        si = auto
-    elif _T is not None:
-        si = _T["side"] if _T.get("side") is not None else auto
     else:
-        si = click_side(old, sides)
+        si = auto
     chosen = sides[si]
     res["side"] = chosen["label"]
     others = [s for s in sides if s is not chosen]
@@ -1381,7 +1303,6 @@ def swap_one(old, entry, interactive):
     notes.extend(tag_notes)
     old_frame = frame_of(old)
     button = entry.button
-    condition = pick_condition(button, target_dia)
     cur = {"part": None, "conn": None, "idx": 0}
     pinned_ids = []
 
@@ -1389,11 +1310,7 @@ def swap_one(old, entry, interactive):
         try:
             part = DB.FabricationPart.Create(doc, button, target_dia, target_dia, level_id)
         except Exception as cex:
-            if not interactive:
-                raise Skip("the new valve isn't made in {} in ({}).".format(inches(target_dia), first_line(cex)))
-            notes.append("Couldn't place it at {} in ({}); used the button's size range instead.".format(
-                inches(target_dia), first_line(cex)))
-            part = DB.FabricationPart.Create(doc, button, condition, level_id)
+            raise Skip("the new valve isn't made in {} in ({}).".format(inches(target_dia), first_line(cex)))
         pconns = get_connectors(part)
         if len(pconns) != 2:
             raise Skip("the new valve has {} connectors, not 2.".format(len(pconns)))
@@ -1430,18 +1347,6 @@ def swap_one(old, entry, interactive):
         cur["part"], cur["conn"], cur["idx"] = part, mover.Id, end_index
         return part
 
-    def remove_valve():
-        part = cur["part"]
-        ids = List[DB.ElementId]()
-        ids.Add(part.Id)
-        c = connector_by_id(part, cur["conn"])
-        found = far_side(c) if (c is not None and c.IsConnected) else None
-        if found is not None:
-            for j in found[2]:
-                if id_value(j.Id) not in keep_idvals:
-                    ids.Add(j.Id)
-        doc.Delete(ids)
-
     tg = DB.TransactionGroup(doc, TITLE)
     tg.Start()
     try:
@@ -1477,11 +1382,7 @@ def swap_one(old, entry, interactive):
         except Exception as ex:
             notes.append("Rotation: {}".format(first_line(ex)))
 
-        # c. one valve: the rotate/flip window, already matched
-        if interactive:
-            orientation_loop(cur, place_valve, remove_valve)
-
-        # d. unpin, copy PMI values, connect the other side, re-create tags
+        # c. unpin, copy PMI values, connect the other side, re-create tags
         with Txn("Swap Valve - connect other side"):
             for n in pinned_ids:
                 e = get_element(n)
@@ -1510,7 +1411,7 @@ def swap_one(old, entry, interactive):
                 notes.extend(tfail)
         res["new_id"] = id_value(cur["part"].Id)
 
-        if res["result_ok"] is False and not interactive:
+        if res["result_ok"] is False:
             tg.RollBack()
             raise Skip("the other side didn't connect: {}".format(res["result_msg"]))
         tg.Assimilate()
@@ -1523,116 +1424,6 @@ def swap_one(old, entry, interactive):
         raise
     res["status"] = "partial" if res["result_ok"] is False else "swapped"
     return res
-
-
-# ---- One valve: rotate/flip window -------------------------------------------------------------
-CH_PLUS = "Rotate +{} deg".format(ROTATE_STEP_DEG)
-CH_MINUS = "Rotate -{} deg".format(ROTATE_STEP_DEG)
-CH_FLIP = "Flip ends"
-CH_DONE = "Done"
-
-ORIENT_XAML = u"""
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Valve orientation" Width="230" SizeToContent="Height"
-        WindowStartupLocation="Manual" Topmost="True" ResizeMode="NoResize"
-        WindowStyle="ToolWindow" ShowInTaskbar="False">
-  <StackPanel Margin="10">
-    <TextBlock TextWrapping="Wrap" Margin="0,0,0,8"
-               Text="It already matches the old valve's rotation. Adjust if needed, then click Done. Drag this title bar to move the window."/>
-    <Button x:Name="b_plus" Height="34" Margin="0,3" Click="on_plus"/>
-    <Button x:Name="b_minus" Height="34" Margin="0,3" Click="on_minus"/>
-    <Button x:Name="b_flip" Height="34" Margin="0,3" Click="on_flip" Content="Flip ends"/>
-    <Button x:Name="b_done" Height="38" Margin="0,10,0,0" FontWeight="Bold" Click="on_done" Content="Done"/>
-  </StackPanel>
-</Window>
-"""
-
-orient_pos = {"left": None, "top": None}
-
-
-class OrientWindow(forms.WPFWindow):
-    def __init__(self):
-        forms.WPFWindow.__init__(self, ORIENT_XAML, literal_string=True)
-        self.result = CH_DONE
-        self.b_plus.Content = CH_PLUS
-        self.b_minus.Content = CH_MINUS
-        try:
-            if orient_pos["left"] is None:
-                import System.Windows as SW
-                wa = SW.SystemParameters.WorkArea
-                self.Left = wa.Right - 260
-                self.Top = wa.Top + 80
-            else:
-                self.Left = orient_pos["left"]
-                self.Top = orient_pos["top"]
-        except Exception:
-            pass
-
-    def _pick(self, value):
-        self.result = value
-        self.Close()
-
-    def on_plus(self, sender, args):
-        self._pick(CH_PLUS)
-
-    def on_minus(self, sender, args):
-        self._pick(CH_MINUS)
-
-    def on_flip(self, sender, args):
-        self._pick(CH_FLIP)
-
-    def on_done(self, sender, args):
-        self._pick(CH_DONE)
-
-
-def ask_orientation():
-    """Movable window (remembers where you put it). Closing it with X counts as Done."""
-    if _T is not None:
-        return CH_DONE
-    try:
-        w = OrientWindow()
-        w.ShowDialog()
-        try:
-            orient_pos["left"], orient_pos["top"] = w.Left, w.Top
-        except Exception:
-            pass
-        return w.result
-    except Exception:
-        try:
-            return forms.CommandSwitchWindow.show([CH_PLUS, CH_MINUS, CH_FLIP, CH_DONE],
-                                                  message="Valve orientation - adjust it, then click Done")
-        except Exception:
-            return CH_DONE
-
-
-def orientation_loop(cur, place_valve, remove_valve):
-    try:
-        uidoc.Selection.SetElementIds(List[DB.ElementId]([cur["part"].Id]))
-        uidoc.RefreshActiveView()
-    except Exception:
-        pass
-    while True:
-        pick = ask_orientation()
-        if not pick or pick == CH_DONE:
-            return
-        try:
-            with Txn("Swap Valve - orientation"):
-                if pick == CH_FLIP:
-                    other_end = 1 if cur["idx"] == 0 else 0
-                    remove_valve()
-                    place_valve(other_end)
-                else:
-                    step = math.radians(ROTATE_STEP_DEG if pick == CH_PLUS else -ROTATE_STEP_DEG)
-                    c = connector_by_id(cur["part"], cur["conn"])
-                    DB.FabricationPart.RotateConnectedPartByConnector(doc, c, step)
-            try:
-                uidoc.Selection.SetElementIds(List[DB.ElementId]([cur["part"].Id]))
-                uidoc.RefreshActiveView()
-            except Exception:
-                pass
-        except Exception as ex:
-            ui_alert("Couldn't do that:\n{}".format(first_line(ex)))
 
 
 # ---- The valve list ------------------------------------------------------------------------
@@ -1685,7 +1476,7 @@ PICKER_XAML = u"""
     </DockPanel>
     <ListBox x:Name="l_items" Grid.Row="3" MouseDoubleClick="on_place"/>
     <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
-      <TextBlock Text="Double-click or Enter places it.  Next time: Shift+click Swap Valve repeats it."
+      <TextBlock Text="Your last valve for this system is highlighted: Enter places it. Double-click works too."
                  VerticalAlignment="Center" Foreground="Gray" Margin="0,0,12,0"/>
       <Button x:Name="b_place" Content="Place" Width="90" Height="30" IsDefault="True" Click="on_place"/>
       <Button Content="Cancel" Width="90" Height="30" Margin="8,0,0,0" IsCancel="True"/>
@@ -1786,11 +1577,14 @@ def classic_pick(catalog, service):
         return lookup.get(picked)
 
 
-def choose_entry(catalog, recent, service, info):
-    """The new valve: Shift+click repeats the last one, Ctrl+click shows the old list, else the window."""
+def choose_entry(catalog, recent, service, info, system):
+    """The new valve for one system: the window (last valve highlighted); Shift+click repeats the
+    last valve of this system with no window; Ctrl+click shows the old list."""
     if _T is not None:
+        _T.setdefault("pick_systems", []).append(system)
+        _T["picking_system"] = system
         if _T.get("repeat_last"):
-            return vp.last_valve(catalog, _T.get("recent", [])), "repeat"
+            return vp.last_valve(catalog, _T.get("recent", []), system), "repeat"
         labels = [e.label for e in catalog.entries]
         picked = _T["select"](labels)
         for e in catalog.entries:
@@ -1798,10 +1592,9 @@ def choose_entry(catalog, recent, service, info):
                 return e, "test"
         return None, "test"
     if SHIFT:
-        e = vp.last_valve(catalog, recent)
+        e = vp.last_valve(catalog, recent, system)
         if e is not None:
             return e, "repeat"
-        info += u"\n(Shift+click repeats the last valve, but none is saved yet for this model.)"
     if not CTRL:
         try:
             w = PickerWindow(catalog, recent, service, info)
@@ -1817,7 +1610,7 @@ def choose_entry(catalog, recent, service, info):
 
 
 # ---- Report: only when something didn't work -------------------------------------------------
-def write_report(entry, results, skipped, mode):
+def write_report(results, skipped, modes):
     """Saves what happened to Documents\\CI Tools Snapshots. Returns the path or None."""
     L = []
     L.append(u"SWAP VALVE REPORT  {}  {}".format(BUILD, datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
@@ -1825,7 +1618,9 @@ def write_report(entry, results, skipped, mode):
         L.append(u"Revit {}  | model: {}".format(doc.Application.VersionNumber, doc.Title))
     except Exception:
         pass
-    L.append(u"New valve: {}  | picked by: {}".format(entry.label if entry else u"-", mode))
+    L.append(u"New valves: {}  | picked by: {}".format(
+        u"; ".join(u"{} -> {}".format(k or u"?", e.label) for k, e in sorted(chosen.items()) if e) or u"-",
+        u", ".join(modes) or u"-"))
     L.append(u"Rules: {}".format(SERVICE_TYPE_RULES))
     L.append(u"Swapped: {}  | not fully done: {}  | skipped: {}".format(
         sum(1 for r in results if r["status"] == "swapped"),
@@ -1840,6 +1635,8 @@ def write_report(entry, results, skipped, mode):
         if r.get("result_msg"):
             L.append(u"Other side: " + _u(r["result_msg"]))
         L.append(u"Attach side: " + _u(r.get("side", u"")))
+        if r.get("new_name"):
+            L.append(u"New valve: " + _u(r["new_name"]))
         L.extend(u"Note: " + _u(x) for x in r["notes"])
         if r["pmi_failed"]:
             L.append(u"PMI not copied: " + u"; ".join(_u(x) for x in r["pmi_failed"]))
@@ -1852,6 +1649,7 @@ def write_report(entry, results, skipped, mode):
             L.extend(r["after"])
         L.append(u"")
     if _T is not None:
+        _T.setdefault("reports", []).append(L)
         _T["report"] = L
         return None
     try:
@@ -1871,6 +1669,11 @@ def write_report(entry, results, skipped, mode):
 
 
 # ---- Main -----------------------------------------------------------------------------------
+# Click the button:
+#   - valves selected (in the model or as schedule rows): they are swapped together (one undo),
+#     the new-valve window opens once per system; then click more valves to keep going.
+#   - nothing selected: straight into clicking valves; the window opens the first time each
+#     system comes up. Each click is its own undo step. Esc stops.
 SHIFT = bool(globals().get("__shiftclick__", False))
 CTRL = bool(globals().get("__forceddebugmode__", False))
 if _T is not None:
@@ -1889,17 +1692,34 @@ def is_fab_valve(e):
         return False
 
 
+def system_key(e):
+    try:
+        return vp.system_of(e.ServiceName or u"")
+    except Exception:
+        return u""
+
+
+def in_schedule():
+    """Revit can't click elements in a schedule view, so the keep-clicking step is skipped there."""
+    if _T is not None:
+        return bool(_T.get("schedule"))
+    try:
+        return doc.ActiveView.ViewType == DB.ViewType.Schedule
+    except Exception:
+        return False
+
+
 selected = [doc.GetElement(i) for i in uidoc.Selection.GetElementIds()]
 selected = [e for e in selected if e is not None]
-if not selected:
-    ui_alert("Select the valve you're replacing first (or several valves).", exitscript=True)
-if len(selected) == 1:
-    valves = selected
-else:
-    valves = [e for e in selected if is_fab_valve(e)]
-ignored = len(selected) - len(valves)
-if not valves:
-    ui_alert("None of the {} selected elements is a fabrication valve.".format(len(selected)), exitscript=True)
+valves = [e for e in selected if is_fab_valve(e)]
+if not valves and len(selected) == 1 and isinstance(selected[0], DB.FabricationPart) \
+        and len(get_connectors(selected[0])) == 2 and not is_straight_part(selected[0]):
+    valves = list(selected)     # one inline part picked on purpose (a valve without "valve" in its name)
+ignored = len(selected) - len(valves) if valves else 0
+SCHEDULE = in_schedule()
+if not valves and SCHEDULE:
+    ui_alert("Select the valve rows in the schedule first, or start Swap Valve in a model view "
+             "to click valves one by one.", exitscript=True)
 BATCH = len(valves) > 1
 
 config = DB.FabricationConfiguration.GetFabricationConfiguration(doc)
@@ -1909,41 +1729,50 @@ catalog = build_catalog(config)
 if not catalog.entries:
     ui_alert("No fabrication service buttons are loaded.", exitscript=True)
 
-# the service most of the selected valves are in
-counts = {}
-for v in valves:
-    try:
-        counts[v.ServiceName] = counts.get(v.ServiceName, 0) + 1
-    except Exception:
-        pass
-home_service = None
-if counts:
-    home_service = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
-    if home_service not in catalog.services:
-        home_service = None
-
-recent = vp.load_recent() if _T is None else []
-if BATCH:
-    info = u"Replacing {} valves{}. Pick the new valve once; each one is placed at its own size.".format(
-        len(valves), u" (mostly {})".format(home_service) if home_service else u"")
-else:
-    info = u"Replacing: {} ({} in){}".format(
-        describe(valves[0]), max([inches(diameter(c)) for c in get_connectors(valves[0])] or [0]),
-        u"  in  {}".format(home_service) if home_service else u"")
-entry, pick_mode = choose_entry(catalog, recent, home_service, info)
-if entry is None:
-    if _T is not None:
-        _T["final"] = "no valve picked"
-        raise SystemExit("no valve picked")
-    script.exit()
-picked_label = entry.label
-
-results, skipped = [], []
-new_ids = []
+state = {"recent": vp.load_recent() if _T is None else list(_T.get("recent") or [])}
+chosen = {}          # system -> the new valve picked for it (None: window cancelled in the batch)
+modes = []           # how each new valve was picked (for the report)
+results, skipped, new_ids = [], [], []
 
 
-def swap_and_record(v, interactive, check_system):
-    """Swap one valve and file the outcome in results or skipped."""
+def home_service_of(vs):
+    """The service most of these valves are in (if it's loaded)."""
+    counts = {}
+    for v in vs:
+        try:
+            counts[v.ServiceName] = counts.get(v.ServiceName, 0) + 1
+        except Exception:
+            pass
+    if not counts:
+        return None
+    home = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+    return home if home in catalog.services else None
+
+
+def entry_for(vs, sysname, remember_cancel):
+    """The new valve for this system: picked once per run, then reused."""
+    if chosen.get(sysname) is not None:
+        return chosen[sysname]
+    home = home_service_of(vs)
+    if len(vs) > 1:
+        info = u"Replacing {} {} valves{}. Pick the new valve once; each one is placed at its own size.".format(
+            len(vs), sysname or u"", u" (mostly {})".format(home) if home else u"")
+    else:
+        info = u"Replacing: {} ({} in){}".format(
+            describe(vs[0]), max([inches(diameter(c)) for c in get_connectors(vs[0])] or [0]),
+            u"  in  {}".format(home) if home else u"")
+    e, mode = choose_entry(catalog, state["recent"], home, info, sysname)
+    if e is not None:
+        chosen[sysname] = e
+        modes.append(mode)
+        state["recent"] = vp.add_recent(state["recent"], e)
+    elif remember_cancel:
+        chosen[sysname] = None
+    return e
+
+
+def swap_and_record(v):
+    """Swap one valve with the new valve picked for its system; file the outcome."""
     old_id = id_value(v.Id)
     old = get_element(old_id)
     rec = {"old_id": old_id, "old": describe(v), "status": "skipped", "reason": "", "log": [],
@@ -1952,13 +1781,20 @@ def swap_and_record(v, interactive, check_system):
         rec["reason"] = "it no longer exists (an earlier swap replaced it)."
         skipped.append(rec)
         return rec
-    if check_system and entry.system and vp.system_of(getattr(old, "ServiceName", "")) not in ("", entry.system):
-        rec["reason"] = "it's on {}, and the new valve is {}.".format(vp.system_of(old.ServiceName), entry.system)
+    sysname = system_key(old)
+    entry = chosen.get(sysname)
+    if entry is None:
+        rec["reason"] = "no new valve was picked for {}.".format(sysname or "its system")
+        skipped.append(rec)
+        return rec
+    if entry.system and sysname not in ("", entry.system):
+        rec["reason"] = "it's on {}, and the new valve is {}.".format(sysname, entry.system)
         skipped.append(rec)
         return rec
     try:
-        r = swap_one(old, entry, interactive)
+        r = swap_one(old, entry)
         r["log"], r["notes"] = list(stretch_log), list(notes)
+        r["new_name"] = entry.name
         results.append(r)
         if r["new_id"] is not None:
             new_ids.append(r["new_id"])
@@ -1976,28 +1812,10 @@ def swap_and_record(v, interactive, check_system):
     return rec
 
 
-outer = None
-if BATCH:
-    outer = DB.TransactionGroup(doc, "{} ({} valves)".format(TITLE, len(valves)))
-    outer.Start()
-try:
-    for v in valves:
-        swap_and_record(v, not BATCH, BATCH)
-finally:
-    if outer is not None:
-        try:
-            if outer.HasStarted() and not outer.HasEnded():
-                outer.Assimilate()
-        except Exception:
-            pass
-
-
 def single_message(r):
-    msg = "Placed: {}".format(entry.name)
+    msg = "Placed: {}".format(r.get("new_name", ""))
     if r["result_ok"]:
         msg += "\nConnected the other side. " + r["result_msg"]
-    elif r["result_ok"] is False:
-        msg += "\nDidn't connect the other side: {}\nIt's unpinned so you can finish by hand.".format(r["result_msg"])
     elif r["result_msg"]:
         msg += "\nNo connection made on the other side: {}".format(r["result_msg"])
     else:
@@ -2011,6 +1829,51 @@ def single_message(r):
     if r["notes"]:
         msg += "\n\n" + "\n".join(r["notes"])
     return msg
+
+
+def summary(rs, sk, ign, clicked):
+    done = sum(1 for r in rs if r["status"] == "swapped")
+    total = len(rs) + len(sk)
+    msg = "Swapped {} of {} valve(s){}.".format(done, total, " you clicked" if clicked else "")
+    names = []
+    for r in rs:
+        if r.get("new_name") and r["new_name"] not in names:
+            names.append(r["new_name"])
+    if names:
+        msg += "\nNew valve: " + "; ".join(names)
+    msg += "\nPMI values copied: {}. Tags re-created: {}.".format(
+        sum(len(r["pmi_copied"]) for r in rs), sum(r.get("tags_made", 0) for r in rs))
+    if ign:
+        msg += "\nIgnored {} selected element(s) that aren't valves.".format(ign)
+    msg += "\nEach valve is its own undo step." if clicked else "\nOne Ctrl+Z undoes them all."
+    if sk:
+        msg += "\n\nSkipped {} (left as they were, now selected):".format(len(sk))
+        for x in sk[:SKIP_LIST_MAX]:
+            msg += "\n- {} (id {}): {}".format(x["old"], x["old_id"], x["reason"])
+        if len(sk) > SKIP_LIST_MAX:
+            msg += "\n- ...and {} more (see the report)".format(len(sk) - SKIP_LIST_MAX)
+    issues = [r for r in rs if r["notes"] or r["pmi_failed"]]
+    if issues:
+        msg += "\n\n{} swapped valve(s) have notes in the report.".format(len(issues))
+    return msg
+
+
+def has_trouble(rs, sk):
+    return bool(sk) or any(r["status"] != "swapped" or r["notes"] or r["pmi_failed"] for r in rs)
+
+
+def report_for(rs, sk):
+    """Writes a report when something needs a look; returns the line to add to the message."""
+    if not has_trouble(rs, sk):
+        return ""
+    for r in rs:
+        if r["status"] != "swapped" or r["notes"]:
+            try:
+                r["after"] = snapshot_lines([e for e in [get_element(r["new_id"])] if e is not None])
+            except Exception:
+                pass
+    rp = write_report(rs, sk, modes)
+    return "\n\nReport saved (send it to Claude if something is off):\n" + rp if rp else ""
 
 
 def show(msg, quiet):
@@ -2027,15 +1890,55 @@ def show(msg, quiet):
     forms.alert(msg + "\n\n[" + BUILD + "]", title=TITLE)
 
 
-# ---- Keep swapping: after one valve, click the next ones (Esc stops) -------------------------
+# ---- 1. The selected valves -----------------------------------------------------------------
+if valves:
+    order, groups = [], {}
+    for v in valves:
+        k = system_key(v)
+        if k not in groups:
+            groups[k] = []
+            order.append(k)
+        groups[k].append(v)
+    for k in order:                     # every question first, then one wait
+        entry_for(groups[k], k, True)
+    if not any(chosen.get(k) for k in order):
+        if _T is not None:
+            _T["final"] = "no valve picked"
+            raise SystemExit("no valve picked")
+        script.exit()
+    outer = None
+    if BATCH:
+        outer = DB.TransactionGroup(doc, "{} ({} valves)".format(TITLE, len(valves)))
+        outer.Start()
+    try:
+        for v in valves:
+            swap_and_record(v)
+    finally:
+        if outer is not None:
+            try:
+                if outer.HasStarted() and not outer.HasEnded():
+                    outer.Assimilate()
+            except Exception:
+                pass
+    trouble1 = has_trouble(results, skipped)
+    if BATCH:
+        msg1 = summary(results, skipped, ignored, False)
+    elif results:
+        msg1 = single_message(results[0])
+    else:
+        msg1 = "Nothing was changed: {}".format(skipped[0]["reason"] if skipped else "")
+    msg1 += report_for(list(results), list(skipped))
+    if not SCHEDULE:
+        msg1 += "\n\nClick more valves to keep swapping (Esc when done)."
+    show(msg1, quiet=not trouble1)
+
+
+# ---- 2. Keep clicking valves (not in a schedule) ---------------------------------------------
 class NextValveFilter(ISelectionFilter):
-    """Only fab valves of the new valve's system, and not ones this run already placed."""
+    """Only fab valves, and not ones this run already placed."""
     def AllowElement(self, e):
         try:
-            if id_value(e.Id) in new_ids or not is_fab_valve(e):
-                return False
-            sysname = vp.system_of(getattr(e, "ServiceName", ""))
-            return not entry.system or sysname in ("", entry.system)
+            return id_value(e.Id) not in new_ids and is_fab_valve(e)
         except Exception:
             return False
 
@@ -2043,91 +1946,59 @@ class NextValveFilter(ISelectionFilter):
         return False
 
 
-def pick_next(count):
+def pick_next():
     """The next valve clicked, or None when done (Esc)."""
     if _T is not None:
         queue = _T.get("loop_ids") or []
         return doc.GetElement(DB.ElementId(queue.pop(0))) if queue else None
+    done = len([r for r in results if r["status"] == "swapped"])
+    using = u"; ".join(u"{} -> {}".format(k or u"?", e.name) for k, e in sorted(chosen.items()) if e)
+    if done:
+        prompt = u"Swapped {}. Click the next valve to swap ({})  -  Esc when done".format(done, using)
+    else:
+        prompt = u"Click a valve to swap  -  Esc when done"
     try:
-        ref = uidoc.Selection.PickObject(
-            ObjectType.Element, NextValveFilter(),
-            u"Swapped {}. Click the next valve to swap to {}  (Esc when done)".format(count, entry.name))
+        ref = uidoc.Selection.PickObject(ObjectType.Element, NextValveFilter(), prompt)
         return doc.GetElement(ref.ElementId)
     except Exception:
         return None     # Esc, or the pick was interrupted
 
 
+n_res, n_skip = len(results), len(skipped)
 looped = 0
-first = results[0] if (not BATCH and results) else None
-if first is not None and first["status"] == "swapped":
-    first_trouble = bool(first["notes"] or first["pmi_failed"])
-    show(single_message(first), quiet=not first_trouble)
+if not SCHEDULE:
     while True:
-        nxt = pick_next(len([r for r in results if r["status"] == "swapped"]))
+        nxt = pick_next()
         if nxt is None:
             break
+        sysname = system_key(nxt)
+        if entry_for([nxt], sysname, False) is None:
+            continue                    # window cancelled: click another valve, or Esc
         looped += 1
-        swap_and_record(nxt, False, True)    # automatic: auto side, matched rotation; own undo step
+        rec = swap_and_record(nxt)      # automatic: auto side, matched rotation; own undo step
+        if rec["status"] == "skipped":
+            show(u"Not swapped: {}\n{}".format(rec["old"], rec["reason"]), quiet=True)
         try:
             uidoc.RefreshActiveView()
         except Exception:
             pass
+    if looped:
+        r2, s2 = results[n_res:], skipped[n_skip:]
+        show(summary(r2, s2, 0, True) + report_for(r2, s2), quiet=not has_trouble(r2, s2))
 
-# remember the valve for next time (and for Shift+click)
+# remember the new valves for next time (highlighted in the window; Shift+click repeats them)
 if results and _T is None:
-    vp.save_recent(vp.add_recent(recent, entry))
+    vp.save_recent(state["recent"])
 
 # selection: skipped valves (to fix by hand), otherwise the new valves
 try:
-    sel = [s["old_id"] for s in skipped if get_element(s["old_id"]) is not None] or new_ids
+    sel = [x["old_id"] for x in skipped if get_element(x["old_id"]) is not None] or new_ids
     uidoc.Selection.SetElementIds(List[DB.ElementId]([DB.ElementId(n) for n in sel]))
 except Exception:
     pass
 
-trouble = bool(skipped) or any(r["status"] != "swapped" or r["notes"] or r["pmi_failed"] for r in results)
-for r in results:
-    if r["status"] != "swapped" or r["notes"]:
-        try:
-            r["after"] = snapshot_lines([e for e in [get_element(r["new_id"])] if e is not None])
-        except Exception:
-            pass
-rp = write_report(entry, results, skipped, pick_mode) if trouble else None
-
-# ---- Final message ----------------------------------------------------------------------------
-msg = None
-if not BATCH and not looped:
-    if first is not None and first["status"] == "swapped":
-        msg = None                                  # already shown before the keep-swapping step
-    elif results:
-        msg = single_message(results[0])
-    elif skipped:
-        msg = "Nothing was changed: {}".format(skipped[0]["reason"])
-else:
-    done = sum(1 for r in results if r["status"] == "swapped")
-    total = len(results) + len(skipped)
-    msg = "Swapped {} of {} valves to {}.".format(done, total, entry.name)
-    msg += "\nPMI values copied: {}. Tags re-created: {}.".format(
-        sum(len(r["pmi_copied"]) for r in results), sum(r.get("tags_made", 0) for r in results))
-    if ignored:
-        msg += "\nIgnored {} selected element(s) that aren't valves.".format(ignored)
-    if looped:
-        msg += "\nEach valve is its own undo step."
-    if skipped:
-        msg += "\n\nSkipped {} (left as they were, now selected):".format(len(skipped))
-        for sk in skipped[:SKIP_LIST_MAX]:
-            msg += "\n- {} (id {}): {}".format(sk["old"], sk["old_id"], sk["reason"])
-        if len(skipped) > SKIP_LIST_MAX:
-            msg += "\n- ...and {} more (see the report)".format(len(skipped) - SKIP_LIST_MAX)
-    issues = [r for r in results if r["notes"] or r["pmi_failed"]]
-    if issues:
-        msg += "\n\n{} swapped valve(s) have notes in the report.".format(len(issues))
-if rp:
-    msg = (msg + "\n\n" if msg else "") + "Report saved (send it to Claude if something is off):\n" + rp
-
 if _T is not None:
-    _T["final"] = msg or (_T.get("shown") or [""])[-1]
+    _T["final"] = (_T.get("shown") or [""])[-1]
     _T["results"] = results
     _T["skipped"] = skipped
     _T["looped"] = looped
-elif msg:
-    show(msg, quiet=not (trouble or BATCH or looped))

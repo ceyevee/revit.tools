@@ -1,5 +1,6 @@
 title: Swap Valve
 tooltip: >-
-  Select one valve, or many, then click. Pick the new valve once: each old valve is replaced at its own size and
-  rotation, PMI values and tags carry over, and both sides are connected (pipe stretches; a plug or cap slides onto
-  the new valve). After one valve, click the next valves to keep swapping (Esc stops). Shift+click repeats the last valve with no window. Ctrl+click shows the full list.
+  Just click it. With valves selected (in the model, or rows in a valve schedule) they are all swapped together
+  (one undo). With nothing selected, click the valves to swap one by one. The new-valve window opens once per
+  system, with your last valve highlighted (Enter). Each old valve is replaced at its own size and rotation, PMI
+  values and tags carry over, and both sides are connected. Keep clicking valves to keep swapping; Esc stops.

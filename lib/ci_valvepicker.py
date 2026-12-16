@@ -184,10 +184,11 @@ def save_recent(recent, path=None):
         return False
 
 
-def last_valve(catalog, recent):
-    """The newest recent valve that is loaded in this model (for Shift+click), or None."""
+def last_valve(catalog, recent, system=None):
+    """The newest recent valve that is loaded in this model (for Shift+click), or None.
+    With system: the newest one of that system."""
     for saved in recent or []:
         e = catalog.find(saved)
-        if e is not None:
+        if e is not None and (not system or e.system == system):
             return e
     return None
