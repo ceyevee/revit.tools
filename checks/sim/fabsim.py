@@ -667,6 +667,9 @@ class IndependentTag(object):
             raise Exception("sim: unknown tag type")
         if doc.GetElement(ref.ElementId) is None:
             raise Exception("sim: nothing to tag")
+        # Like Revit (Chris's run 2026-12-16): the head doesn't land on the point given to Create.
+        if leader:
+            pnt = pnt.Add(XYZ(0.9, 1.9, 0.0))
         return IndependentTag(doc, type_id, view_id, ref.ElementId.Value, leader, orient, pnt)
     def GetTypeId(s): return s._type
     def GetTaggedLocalElementIds(s): return [ElementId(s._el)]
