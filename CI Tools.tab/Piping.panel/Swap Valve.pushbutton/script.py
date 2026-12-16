@@ -17,7 +17,7 @@ import ci_valvepicker as vp
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Swap Valve"
-BUILD = "build 22.1 (window shows the valve's system; side-port valves; pinned plugs; lone valves swapped in place)"
+BUILD = "build 22.2 (bigger window text; red heading)"
 JOINT_PARAM = "eM_Service Type"   # parameter that marks an element as a joint
 # What to do with a part of each service type that sits between the valve and the pipe/fitting:
 #   "delete" - auto-generated joint: deleted on both sides (Revit re-adds it when connecting)
@@ -1489,7 +1489,7 @@ class ValveList(object):
 PICKER_XAML = u"""
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Swap Valve - pick the new valve" Width="760" Height="640"
+        Title="Swap Valve - pick the new valve" Width="1100" Height="860" FontSize="18"
         WindowStartupLocation="CenterScreen" ShowInTaskbar="False">
   <Grid Margin="10">
     <Grid.RowDefinitions>
@@ -1499,7 +1499,8 @@ PICKER_XAML = u"""
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <TextBlock x:Name="t_info" Grid.Row="0" TextWrapping="Wrap" Margin="0,0,0,8"/>
+    <TextBlock x:Name="t_info" Grid.Row="0" TextWrapping="Wrap" Margin="0,0,0,10"
+               FontWeight="Bold" Foreground="Red" TextDecorations="Underline"/>
     <DockPanel Grid.Row="1" Margin="0,0,0,6">
       <TextBlock Text="Service:" VerticalAlignment="Center" Margin="0,0,6,0"/>
       <CheckBox x:Name="c_all" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="10,0,0,0"
@@ -1514,8 +1515,8 @@ PICKER_XAML = u"""
     <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
       <TextBlock Text="Your last valve for this system is highlighted: Enter places it. Double-click works too."
                  VerticalAlignment="Center" Foreground="Gray" Margin="0,0,12,0"/>
-      <Button x:Name="b_place" Content="Place" Width="90" Height="30" IsDefault="True" Click="on_place"/>
-      <Button Content="Cancel" Width="90" Height="30" Margin="8,0,0,0" IsCancel="True"/>
+      <Button x:Name="b_place" Content="Place" Width="135" Height="45" IsDefault="True" Click="on_place"/>
+      <Button Content="Cancel" Width="135" Height="45" Margin="12,0,0,0" IsCancel="True"/>
     </StackPanel>
   </Grid>
 </Window>
