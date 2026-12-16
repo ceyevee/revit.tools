@@ -15,7 +15,7 @@ from System.Collections.Generic import List
 from pyrevit import revit, DB, forms, script
 
 TITLE = "Swap Valve Test"
-TEST_BUILD = "test 6"
+TEST_BUILD = "test 7"
 
 # ---- What to test -----------------------------------------------------------
 # Services in Chris's config (names as Revit lists them). Missing ones are reported and skipped.
@@ -48,7 +48,7 @@ ROTATIONS_FULL = [0, 45, 90, 180]
 ROTATION_QUICK = 90
 BATCH_SIZES_FULL = [5, 20]
 BATCH_SIZE_QUICK = 3
-LOOP_SIZE = 3                           # keep-swapping: 1 selected + clicks (+ 1 other-system click)
+LOOP_SIZE = 3                           # click cases: runs of one system (+ 1 run of another system)
 VALVE_WORD = "valve"            # same rule as Swap Valve: palette or button name contains this
 REDUCER_WORDS = ["concentric reducer", "reducing coupling", "reducer"]   # preferred first
 NOT_REDUCER = ["tee", "elbow", "ell", "wye", "closet", " 90", " 45", "bush", "eccentric"]
@@ -646,22 +646,30 @@ def _exec_swap(ns):
     exec(SWAP_CODE, ns)
 
 
-def run_swap(valve_ids, target_service, target_palette, target_btn, extra_ids=(), loop_ids=()):
+def run_swap(valve_ids, target_service, target_palette, target_btn, extra_ids=(), loop_ids=(),
+             targets=None, schedule=False):
     """Runs the real Swap Valve script on these valves (and extra selected elements), answering
-    its prompts: picks the target valve from the list, lets it choose the side itself."""
+    its prompts: picks the target valve from the list (targets: system -> (service, palette, button)
+    or None to cancel the window for that system); the clicks come from loop_ids."""
     picks = []
 
     def select(items):
         if isinstance(items, dict):
             items = [lb for labels in items.values() for lb in labels]
+        tgt = (target_service, target_palette, target_btn)
+        if targets is not None and T.get("picking_system") in targets:
+            tgt = targets[T.get("picking_system")]
+            if tgt is None:
+                picks.append(u"(cancelled)")
+                return None
         for lb in items:
-            if label_matches(lb, target_service, target_btn.Name, target_palette):
+            if label_matches(lb, tgt[0], tgt[2].Name, tgt[1]):
                 picks.append(lb)
                 return lb
         picks.append(u"(no matching entry)")
         return None
 
-    T = {"select": select, "alerts": [], "loop_ids": [id_value(x) for x in loop_ids]}
+    T = {"select": select, "alerts": [], "loop_ids": [id_value(x) for x in loop_ids], "schedule": schedule}
     ids = list(valve_ids) + list(extra_ids)
     uidoc.Selection.SetElementIds(List[DB.ElementId](ids))
     ns = {"__name__": "__main__", "__file__": SWAP_SCRIPT, "__ci_test__": T}
@@ -927,8 +935,11 @@ def run_case(case):
         res["after_chain"] = run_chain(doc.GetElement(built["pipe1"]) or new)
 
         def c_picked():
-            picked = u(ns.get("picked_label") or u"")
-            return picked.endswith(u" > " + tgt[2].Name), u"picked: {}".format(picked)
+            picked = u((T.get("picks") or [u""])[0])
+            rs = T.get("results") or []
+            used = u(rs[0].get("new_name") or u"") if rs else u""
+            return picked.endswith(u" > " + tgt[2].Name) and used == u(tgt[2].Name), \
+                u"picked: {} | placed: {}".format(picked, used)
         C.safe("new valve is the one picked", c_picked)
         C.safe("new valve's system matches the pipe", lambda: (
             system_of(service_name(new)) == system_of(case["service"].Name),
@@ -1037,7 +1048,7 @@ def run_batch_case(case):
         runs = build_in(case, build_all, C)
         if runs is None:
             return res
-        n_swap = len(case["runs"]) - (1 if case.get("skip_last") else 0)
+        n_swap = len(case["runs"]) - (1 if case.get("skip_last") and not case.get("loop") else 0)
         C.check("build the test runs", True, u"{} runs".format(len(runs)))
         t = DB.Transaction(doc, "Swap Valve Test - PMI")
         t.Start()
@@ -1049,11 +1060,30 @@ def run_batch_case(case):
         p1_far = [get_connectors(doc.GetElement(b["pipe1"]))[0].Origin for b in runs]
         tgt = case["target"]
         started_ = time.time()
-        if case.get("loop"):
-            # one valve selected, the rest "clicked" one by one in the keep-swapping step
-            ns, T = run_swap([runs[0]["valve"]], tgt[0], tgt[1], tgt[2], loop_ids=[b["valve"] for b in runs[1:]])
+        home_sys = system_of(case["service"].Name)
+        other_sys = system_of(case["runs"][-1]["service"].Name) if case.get("skip_last") else None
+        targets = {home_sys: tgt}
+        mode = case.get("loop")
+        if mode == "empty":
+            # nothing selected: every valve clicked; the other system's window opens on its first click
+            if other_sys is not None:
+                targets[other_sys] = case["other_target"]
+            sel_ids, click_ids = [], [b["valve"] for b in runs]
+        elif mode:
+            # two valves selected (one undo), the rest clicked afterwards
+            if other_sys is not None:
+                targets[other_sys] = case["other_target"]
+            sel_ids, click_ids = [b["valve"] for b in runs[:2]], [b["valve"] for b in runs[2:]]
         else:
-            ns, T = run_swap([b["valve"] for b in runs], tgt[0], tgt[1], tgt[2], extra_ids=[runs[0]["pipe1"]])
+            # rows picked in a schedule: no clicking afterwards; the other system's window is cancelled
+            if other_sys is not None:
+                targets[other_sys] = None
+            sel_ids, click_ids = [b["valve"] for b in runs], [runs[-1]["valve"]]
+        if mode:
+            ns, T = run_swap(sel_ids, tgt[0], tgt[1], tgt[2], loop_ids=click_ids, targets=targets)
+        else:
+            ns, T = run_swap(sel_ids, tgt[0], tgt[1], tgt[2], extra_ids=[runs[0]["pipe1"]],
+                             loop_ids=click_ids, targets=targets, schedule=True)
         res["seconds"] = round(time.time() - started_, 1)
         res["swap_message"] = T.get("final")
         res["swap_log"] = swap_log(T)
@@ -1065,22 +1095,27 @@ def run_batch_case(case):
         C.check("{} swapped".format(n_swap), len([r for r in results if r["status"] == "swapped"]) == n_swap,
                 u"swapped {}, skipped {}: {}".format(len(results), len(skipped),
                                                      u"; ".join(u(x["reason"]) for x in skipped)))
-        if case.get("skip_last"):
+        want_systems = [home_sys] + ([other_sys] if other_sys is not None else [])
+        C.safe("the new-valve window opened once per system", lambda: (
+            list(T.get("pick_systems") or []) == want_systems,
+            u"opened for {}, expected {}".format(T.get("pick_systems"), want_systems)))
+        if not mode and case.get("skip_last"):
             last = runs[-1]
-            C.safe("the other-system valve was skipped and left as it was", lambda: (
+            C.safe("the valve whose window was cancelled was skipped and left as it was", lambda: (
                 len(skipped) == 1 and skipped[0]["old_id"] == id_value(last["valve"]) and
-                doc.GetElement(last["valve"]) is not None and u"it's on" in u(skipped[0]["reason"]),
+                doc.GetElement(last["valve"]) is not None and u"no new valve" in u(skipped[0]["reason"]),
                 u"; ".join(u"{}: {}".format(x["old_id"], x["reason"]) for x in skipped)))
             C.safe("the skipped valve is selected afterwards", lambda: (
                 [id_value(x) for x in uidoc.Selection.GetElementIds()] == [id_value(last["valve"])], u""))
-        if case.get("loop"):
+        if mode:
             C.safe("every clicked valve was taken", lambda: (
-                T.get("looped") == len(runs) - 1, u"clicks taken: {} of {}".format(T.get("looped"), len(runs) - 1)))
-            C.safe("the first swap was confirmed before the clicks", lambda: (
-                bool(T.get("shown")) and u(T["shown"][0]).startswith(u"Placed:"), u(T.get("shown"))[:200]))
+                T.get("looped") == len(click_ids), u"clicks taken: {} of {}".format(T.get("looped"), len(click_ids))))
         else:
+            C.safe("no clicking after a schedule selection", lambda: (
+                T.get("looped") == 0 and len(T.get("loop_ids") or []) == 1,
+                u"clicks taken: {}".format(T.get("looped"))))
             C.safe("the selected pipe was ignored", lambda: (
-                u"Ignored 1 selected" in u(T.get("final") or u""), u(T.get("final") or u"")[:200]))
+                u"Ignored 1 selected" in u((T.get("shown") or [u""])[0]), u((T.get("shown") or [u""])[0])[:200]))
         by_old = dict((r["old_id"], r) for r in results)
         bad = []
         for k, b in enumerate(runs[:n_swap]):
@@ -1366,12 +1401,16 @@ def make_batch_case(n, plans, loop=False):
     if skip_last:
         service, size_in, sp = others[0]
         runs.append({"service": service, "straight": sp["straight"], "orig": sp["orig"], "d": size_in / 12.0})
+    title = {False: u"schedule batch", True: u"batch then clicks", "empty": u"clicks from nothing selected"}[loop]
+    extra = u""
+    if skip_last:
+        extra = u" + 1 {} valve ({})".format(system_of(others[0][0].Name),
+                                             u"its own window" if loop else u"window cancelled")
     return {"kind": "batch", "runs": runs, "skip_last": skip_last, "service": tservice, "loop": loop,
             "target": (tservice.Name, cand[0], cand[1]),
+            "other_target": (others[0][0].Name, others[0][2]["orig"][0], others[0][2]["orig"][1]) if skip_last else None,
             "name": u"{} of {} ({}, sizes {} in){}: -> {}".format(
-                u"keep-swapping clicks" if loop else u"batch", n, home_sys, u"/".join(u(z) for z in ok_sizes),
-                u" + 1 {} valve to skip".format(system_of(others[0][0].Name)) if skip_last else u"",
-                cand[1].Name)}
+                title, n, home_sys, u"/".join(u(z) for z in ok_sizes), extra, cand[1].Name)}
 
 
 QUICK_KINDS = ["ends", "cross", "reducer", "same"]   # quick mode: one case per service, rotating
@@ -1407,9 +1446,10 @@ def add_new_cases(plans):
         c = make_batch_case(n, plans)
         if c is not None:
             cases.append(c)
-    c = make_batch_case(LOOP_SIZE, plans, loop=True)
-    if c is not None:
-        cases.append(c)
+    for loop in (True, "empty"):
+        c = make_batch_case(LOOP_SIZE, plans, loop=loop)
+        if c is not None:
+            cases.append(c)
 
 
 def plan_cases(pb):

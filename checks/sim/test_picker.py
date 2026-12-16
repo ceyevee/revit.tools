@@ -102,6 +102,13 @@ check("load round trip", [d["name"] for d in back] == [d["name"] for d in recent
 check("last valve skips ones not loaded here",
       vp.last_valve(cat, [recent[1]] + recent).key == cat.entries[7].key, vp.last_valve(cat, recent))
 check("last valve none", vp.last_valve(cat, [{"service": u"x", "palette": u"y", "name": u"z"}]) is None)
+mixed = [cat.entries[7].to_json(), cat.entries[8].to_json(), cat.entries[5].to_json(), cat.entries[0].to_json()]
+check("last valve of a system (Shift+click per system)",
+      vp.last_valve(cat, mixed, u"HHWS").key == cat.entries[5].key, vp.last_valve(cat, mixed, u"HHWS"))
+check("last valve of a system with none saved", vp.last_valve(cat, mixed[:2], u"CHWS") is None)
+first = [r for r in vp.rows(cat, mixed, HS, u"HHWS") if r[1] is not None][0]
+check("the window highlights the newest valve of this system (Enter repeats it)",
+      first[1].key == cat.entries[5].key, first[0])
 bad = os.path.join(tempfile.mkdtemp(), u"bad.json")
 open(bad, "w").write("not json")
 check("bad file loads as empty", vp.load_recent(bad) == [])
