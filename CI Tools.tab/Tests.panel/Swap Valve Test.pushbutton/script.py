@@ -15,7 +15,7 @@ from System.Collections.Generic import List
 from pyrevit import revit, DB, forms, script
 
 TITLE = "Swap Valve Test"
-TEST_BUILD = "test 7"
+TEST_BUILD = "test 8"
 
 # ---- What to test -----------------------------------------------------------
 # Services in Chris's config (names as Revit lists them). Missing ones are reported and skipped.
@@ -48,6 +48,9 @@ ROTATIONS_FULL = [0, 45, 90, 180]
 ROTATION_QUICK = 90
 BATCH_SIZES_FULL = [5, 20]
 BATCH_SIZE_QUICK = 3
+SIDE_PORT_SIZES_IN = [3.0, 4.0]          # where to look for a valve with a side port (like the ML233E)
+SIDE_PORT_PROBES = 60                   # valve buttons tried per service and size for that
+SIDE_PORT_HINTS = ["butterfly", "lug", "ml233"]   # tried first
 LOOP_SIZE = 3                           # click cases: runs of one system (+ 1 run of another system)
 VALVE_WORD = "valve"            # same rule as Swap Valve: palette or button name contains this
 REDUCER_WORDS = ["concentric reducer", "reducing coupling", "reducer"]   # preferred first
@@ -289,6 +292,43 @@ def inline_two_end(part, d, both_same=True):
     return z0.DotProduct(z1) < -0.99
 
 
+def inline_pair(part):
+    """The two in-line end connectors of a valve (a side port, like on the ML233E, is left out),
+    or None. A two-connector part gives both."""
+    cs = get_connectors(part)
+    if len(cs) == 2:
+        return cs
+    for i in range(len(cs)):
+        for j in range(i + 1, len(cs)):
+            a, b = cs[i], cs[j]
+            za = a.CoordinateSystem.BasisZ
+            if za.DotProduct(b.CoordinateSystem.BasisZ) > -0.99:
+                continue
+            off = b.Origin.Subtract(a.Origin)
+            if off.Subtract(za.Multiply(off.DotProduct(za))).GetLength() < 0.01:
+                return [a, b]
+    return None
+
+
+def side_ports(part):
+    pair = inline_pair(part) or []
+    ids = [c.Id for c in pair]
+    return [c for c in get_connectors(part) if c.Id not in ids]
+
+
+def side_port_ends(part, d):
+    """Ends of a valve with in-line ends of size d plus an open side port, or None."""
+    cs = get_connectors(part)
+    pair = inline_pair(part)
+    if len(cs) < 3 or pair is None or not all(abs(dia(c) - d) <= SIZE_TOL_FT for c in pair):
+        return None
+    if any(c.IsConnected for c in side_ports(part)):
+        return None
+    if (stype(part) or "").lower() in JOINT_TYPES:
+        return None
+    return tuple(sorted(conn_label(c) for c in pair))
+
+
 def probe(button, d, check):
     """Place the button in a rolled-back sub-transaction. Returns check(part) or None."""
     st = DB.SubTransaction(doc)
@@ -457,18 +497,18 @@ def build_run(service, straight, valve_btn, d, reducer=None, rotate_deg=0.0):
     p1 = create(straight, d)
     c1 = get_connectors(p1)[1]
     v = create(valve_btn, d)
-    if not join(get_connectors(v)[0], c1, log):
+    if not join(inline_pair(v)[0], c1, log):
         raise Exception("couldn't connect the valve to the first pipe")
     v = doc.GetElement(v.Id)
     frame_before = frame_of(v)
     if rotate_deg:
         import math
-        DB.FabricationPart.RotateConnectedPartByConnector(doc, get_connectors(v)[0], math.radians(rotate_deg))
+        DB.FabricationPart.RotateConnectedPartByConnector(doc, inline_pair(v)[0], math.radians(rotate_deg))
         doc.Regenerate()
         v = doc.GetElement(v.Id)
-    turned = roll_between(frame_of(v), frame_before, get_connectors(v)[0].CoordinateSystem.BasisZ)
+    turned = roll_between(frame_of(v), frame_before, inline_pair(v)[0].CoordinateSystem.BasisZ)
     log.append(u"valve turned {} deg (asked {})".format(None if turned is None else round(turned, 2), rotate_deg))
-    nxt = free_conn(v)
+    nxt = inline_pair(v)[1]
     red_id = None
     pipe2_d = d
     if reducer is not None:
@@ -515,11 +555,11 @@ def build_tee_plug(service, straight, tee_btn, valve_btn, plug_btn, d, valve_end
     if not join(get_connectors(p2)[0], branch_of(doc.GetElement(tee.Id))[1], log):
         raise Exception("couldn't connect pipe 2 to the tee")
     v = create(valve_btn, d)
-    if not join(get_connectors(v)[valve_end], branch_of(doc.GetElement(tee.Id))[2], log):
+    if not join(inline_pair(v)[valve_end], branch_of(doc.GetElement(tee.Id))[2], log):
         raise Exception("couldn't connect the valve to the tee branch")
     v = doc.GetElement(v.Id)
     plug = create(plug_btn, d)
-    if not join(get_connectors(plug)[0], free_conn(v), log):
+    if not join(get_connectors(plug)[0], inline_pair(v)[1 - valve_end], log):
         raise Exception("couldn't connect the plug to the valve")
     return {"pipe1": p1.Id, "pipe2": p2.Id, "tee": tee.Id, "valve": v.Id, "plug": plug.Id,
             "reducer": None, "log": log}
@@ -814,7 +854,7 @@ def new_part_of(T, n=0):
 
 def common_checks(C, new, stop_ids, max_id, pmi, res):
     """Checks every single swap gets: both ends connected, no gaps, no strays, PMI copied."""
-    conns = get_connectors(new)
+    conns = inline_pair(new) or get_connectors(new)
     sides = []
     for c in conns:
         try:
@@ -854,11 +894,183 @@ def common_checks(C, new, stop_ids, max_id, pmi, res):
     return set(s["end_id"] for s in sides), net
 
 
+def window_check(C, T, service_full):
+    """The new-valve window opened on the valve's own service and listed only its system."""
+    def c():
+        offered = (T.get("offered") or [[]])[0]
+        sysname = system_of(service_full)
+        ok = bool(offered) and offered[0] == service_full and all(system_of(x) == sysname for x in offered)
+        return ok, u"listed: {}".format(u"; ".join(offered[:6]) or u"(nothing recorded)")
+    C.safe("the window opened on the valve's own service, with only its system", c)
+
+
+def run_alone_case(case):
+    """A valve with nothing connected, turned about its axis: swapped in place."""
+    import math
+    res = {"case": case["name"], "checks": [], "log": [], "pass": False}
+    C = Checks(res)
+    del failure_log[:]
+    tg = DB.TransactionGroup(doc, "Swap Valve Test alone")
+    tg.Start()
+    try:
+        def build():
+            v = create(case["orig"][1], case["d"])
+            pr = inline_pair(v)
+            DB.ElementTransformUtils.RotateElement(doc, v.Id, DB.Line.CreateUnbound(
+                pr[0].Origin, pr[0].CoordinateSystem.BasisZ), math.radians(90.0))
+            doc.Regenerate()
+            return {"valve": v.Id, "log": []}
+        built = build_in(case, build, C)
+        if built is None:
+            return res
+        old = doc.GetElement(built["valve"])
+        pr = inline_pair(old)
+        mid = pr[0].Origin.Add(pr[1].Origin).Multiply(0.5)
+        axis = pr[0].CoordinateSystem.BasisZ
+        old_frame = frame_of(old)
+        max_id = id_value(old.Id)
+        C.check("build the lone valve", True, describe(old))
+        t = DB.Transaction(doc, "Swap Valve Test - PMI and tag")
+        t.Start()
+        pmi = set_pmi_test_values(old)
+        tag_head, tag_why = add_test_tag(old)
+        t.Commit()
+        if tag_head is not None:
+            try:
+                tag_head = tags_on(old)[0].TagHeadPosition
+            except Exception:
+                pass
+        res["tag"] = u"tagged" if tag_head is not None else u"not tested: " + u(tag_why)
+        tgt = case["target"]
+        ns, T = run_swap([built["valve"]], tgt[0], tgt[1], tgt[2])
+        res["swap_message"] = T.get("final")
+        res["swap_log"] = swap_log(T)
+        if not C.check("Swap Valve ran to the end", T.get("crash") is None, T.get("crash") or u""):
+            return res
+        C.safe("nothing skipped", lambda: (not T.get("skipped"), u"; ".join(
+            u(x.get("reason")) for x in T.get("skipped") or [])))
+        C.safe("old valve removed", lambda: (doc.GetElement(built["valve"]) is None, u""))
+        new = new_part_of(T)
+        if not C.check("new valve placed", new is not None):
+            return res
+        res["new_valve"] = describe(new)
+        window_check(C, T, case["service"].Name)
+
+        def c_place():
+            np_ = inline_pair(new)
+            nmid = np_[0].Origin.Add(np_[1].Origin).Multiply(0.5)
+            par = abs(np_[0].CoordinateSystem.BasisZ.DotProduct(axis))
+            return nmid.DistanceTo(mid) <= GAP_TOL_FT and par > 0.999, u"center moved {} in; axis match {}".format(
+                inch(nmid.DistanceTo(mid)), round(par, 4))
+        C.safe("new valve sits where the old one was, on the same axis", c_place)
+
+        def c_roll():
+            off = roll_between(frame_of(new), old_frame, axis)
+            return off is not None and abs(off) <= 1.0, u"new valve is {} deg off the old one".format(
+                None if off is None else round(off, 2))
+        C.safe("new valve matches the old valve's rotation", c_roll)
+
+        def c_pmi():
+            missing = [n for n, v in pmi.items() if read_param(new, n) != v]
+            return not missing, u"not copied: " + u"; ".join(missing) if missing else u"{} values".format(len(pmi))
+        C.safe("PMI values copied", c_pmi)
+
+        def c_strays():
+            strays = [describe(e) for e in DB.FilteredElementCollector(doc).OfClass(DB.FabricationPart)
+                      if id_value(e.Id) > max_id and id_value(e.Id) != id_value(new.Id)]
+            return not strays, u"; ".join(strays)
+        C.safe("no leftover or extra parts", c_strays)
+        if tag_head is not None:
+            def c_tag():
+                tags = tags_on(new)
+                if not tags:
+                    return False, u"no tag on the new valve"
+                d = tags[0].TagHeadPosition.DistanceTo(tag_head)
+                return d <= GAP_TOL_FT, u"head moved {} in".format(inch(d))
+            C.safe("tag re-created on the new valve", c_tag)
+        res["pass"] = all(c["ok"] for c in res["checks"])
+        return res
+    except Exception as ex:
+        C.check("test ran without errors", False, u"{}\n{}".format(first_line(ex), traceback.format_exc()))
+        return res
+    finally:
+        try:
+            tg.RollBack()
+        except Exception:
+            pass
+
+
+def run_busy_case(case):
+    """A side-port valve with a pipe on its side port, clicked in click mode (nothing selected):
+    it must be left alone, and the skip shown in an OK box. Not run if Revit won't connect
+    anything to the side port."""
+    res = {"case": case["name"], "checks": [], "log": [], "pass": False}
+    C = Checks(res)
+    del failure_log[:]
+    tg = DB.TransactionGroup(doc, "Swap Valve Test busy side port")
+    tg.Start()
+    try:
+        t = DB.Transaction(doc, "Swap Valve Test - build")
+        t.Start()
+        try:
+            built = build_run(case["service"], case["straight"], case["orig"][1], case["d"])
+            v = doc.GetElement(built["valve"])
+            port = side_ports(v)[0]
+            sd = dia(port)
+            st = straight_for(case["service"], sd)
+            if st is None:
+                raise Exception(u"no straight pipe at {} in for the side port".format(inch(sd)))
+            pipe = create(st, sd)
+            if not join(get_connectors(pipe)[0], side_ports(doc.GetElement(built["valve"]))[0], res["log"]) \
+                    or not side_ports(doc.GetElement(built["valve"]))[0].IsConnected:
+                raise Exception(u"Revit wouldn't connect a pipe to the side port")
+            t.Commit()
+        except Exception as ex:
+            try:
+                t.RollBack()
+            except Exception:
+                pass
+            res["not_run"] = u"{}: {}".format(case["name"], first_line(ex))
+            return res
+        before = len(list(DB.FilteredElementCollector(doc).OfClass(DB.FabricationPart)))
+        tgt = case["target"]
+        uidoc.Selection.SetElementIds(List[DB.ElementId]())
+        ns, T = run_swap([], tgt[0], tgt[1], tgt[2], loop_ids=[built["valve"]])
+        res["swap_message"] = T.get("final")
+        res["swap_log"] = swap_log(T)
+        if not C.check("Swap Valve ran to the end", T.get("crash") is None, T.get("crash") or u""):
+            return res
+        sk = T.get("skipped") or []
+        C.safe("the valve was skipped because its side port is connected", lambda: (
+            len(sk) == 1 and u"side port" in u(sk[0]["reason"]), u"; ".join(u(x["reason"]) for x in sk)))
+        C.safe("the valve and its side pipe were left as they were", lambda: (
+            doc.GetElement(built["valve"]) is not None and
+            side_ports(doc.GetElement(built["valve"]))[0].IsConnected and
+            len(list(DB.FilteredElementCollector(doc).OfClass(DB.FabricationPart))) == before, u""))
+        C.safe("the skip is shown in an OK box, not a notification", lambda: (
+            bool(T.get("shown_quiet")) and T["shown_quiet"][0] is False,
+            u"quiet flags: {}".format(T.get("shown_quiet"))))
+        res["pass"] = all(c["ok"] for c in res["checks"])
+        return res
+    except Exception as ex:
+        C.check("test ran without errors", False, u"{}\n{}".format(first_line(ex), traceback.format_exc()))
+        return res
+    finally:
+        try:
+            tg.RollBack()
+        except Exception:
+            pass
+
+
 def run_case(case):
     """Builds, swaps, checks. Everything happens inside a TransactionGroup that is rolled back.
     Each check runs on its own: if one breaks, it is reported and the others still run."""
     if case["kind"] == "batch":
         return run_batch_case(case)
+    if case["kind"] == "alone":
+        return run_alone_case(case)
+    if case["kind"] == "busy":
+        return run_busy_case(case)
     res = {"case": case["name"], "checks": [], "log": [], "pass": False}
     C = Checks(res)
     kind = case["kind"]
@@ -896,6 +1108,8 @@ def run_case(case):
         t.Start()
         pmi = set_pmi_test_values(old)
         tag_head, tag_why = add_test_tag(old)
+        if case.get("pin_plug"):
+            doc.GetElement(built["plug"]).Pinned = True
         t.Commit()
         res["pmi_set"] = sorted(pmi.keys())
         res["tag"] = u"tagged" if tag_head is not None else u"not tested: " + u(tag_why)
@@ -944,6 +1158,7 @@ def run_case(case):
         C.safe("new valve's system matches the pipe", lambda: (
             system_of(service_name(new)) == system_of(case["service"].Name),
             u"{} vs {}".format(service_name(new), case["service"].Name)))
+        window_check(C, T, case["service"].Name)
 
         stop_ids = set([id_value(built["pipe1"]), id_value(built["pipe2"])])
         for k in ("reducer", "tee", "plug"):
@@ -955,6 +1170,9 @@ def run_case(case):
         if kind == "plug":
             C.safe("one side is on the tee branch", lambda: (id_value(built["tee"]) in ends, where))
             C.safe("the plug is on the other side (same element)", lambda: (id_value(built["plug"]) in ends, where))
+            if case.get("pin_plug"):
+                C.safe("the pinned plug was slid on and is pinned again", lambda: (
+                    doc.GetElement(built["plug"]) is not None and doc.GetElement(built["plug"]).Pinned, u""))
 
             def c_tee():
                 now = [c.Origin for c in get_connectors(doc.GetElement(built["tee"]))]
@@ -996,6 +1214,10 @@ def run_case(case):
                     None if off is None else round(off, 2))
             C.safe("new valve matches the old valve's rotation", c_roll)
 
+        if kind == "sideport":
+            C.safe("a side port stays open", lambda: (
+                all(not c.IsConnected for c in side_ports(new)),
+                u"{} side port(s) on the new valve".format(len(side_ports(new)))))
         if tag_head is not None:
             def c_tag():
                 tags = tags_on(new)
@@ -1107,6 +1329,8 @@ def run_batch_case(case):
                 u"; ".join(u"{}: {}".format(x["old_id"], x["reason"]) for x in skipped)))
             C.safe("the skipped valve is selected afterwards", lambda: (
                 [id_value(x) for x in uidoc.Selection.GetElementIds()] == [id_value(last["valve"])], u""))
+            C.safe("the skip is shown in an OK box, not a notification", lambda: (
+                (T.get("shown_quiet") or [True])[0] is False, u"quiet flags: {}".format(T.get("shown_quiet"))))
         if mode:
             C.safe("every clicked valve was taken", lambda: (
                 T.get("looped") == len(click_ids), u"clicks taken: {} of {}".format(T.get("looped"), len(click_ids))))
@@ -1413,6 +1637,76 @@ def make_batch_case(n, plans, loop=False):
                 title, n, home_sys, u"/".join(u(z) for z in ok_sizes), extra, cand[1].Name)}
 
 
+def side_port_plan(plans):
+    """(service, size_in, size plan, (palette, button, ends)) for a valve with a side port, like
+    Chris's ML233E, searched once and kept in the plan file. None if this model has none."""
+    saved = plan_cache.get(u"side-port")
+    if saved is not None:
+        if not saved:
+            return None
+        service = services.get(saved["service"])
+        b = button_from(saved["service"], saved["ref"]) if service is not None else None
+        if b is not None:
+            sp = size_plan(service, saved["size"])
+            if sp["straight"] is not None and sp["orig"] is not None:
+                plan_cache_used[0] += 1
+                return service, saved["size"], sp, (saved["palette_name"], b, tuple(saved["ends"]))
+    plan_cache_used[1] += 1
+    loaded = [services[n] for n in SERVICES if n in services]
+    for size_in in SIDE_PORT_SIZES_IN:
+        for service in loaded:
+            sp = None
+            for (sv, z, p_) in plans:
+                if sv is service and z == size_in:
+                    sp = p_
+            d = size_in / 12.0
+            cands = list(buttons(service, lambda g, b: (not b.IsStraight) and VALVE_WORD in (g + " " + b.Name).lower()))
+            cands.sort(key=lambda x: 0 if any(h in x[1].Name.lower() for h in SIDE_PORT_HINTS) else 1)
+            for gname, btn in cands[:SIDE_PORT_PROBES]:
+                ends = probe(btn, d, lambda p: side_port_ends(p, d))
+                if not ends:
+                    continue
+                if sp is None:
+                    sp = size_plan(service, size_in)
+                if sp["straight"] is None or sp["orig"] is None:
+                    break
+                plan_cache[u"side-port"] = {"service": service.Name, "size": size_in, "palette_name": gname,
+                                            "ref": ref_of(btn), "ends": list(ends)}
+                return service, size_in, sp, (gname, btn, ends)
+    plan_cache[u"side-port"] = {}
+    return None
+
+
+def add_build22_1_cases(plans):
+    """Build 22.1: valves with a side port (both ways), a pinned plug, a valve with nothing connected."""
+    found = side_port_plan(plans)
+    if found is None:
+        skipped.append(u"side-port valve: none of the test services has a valve with a side port at {} in".format(
+            u"/".join(u(z) for z in SIDE_PORT_SIZES_IN)))
+    else:
+        service, size_in, sp, spv = found
+        plain = sp["ends"] or sp["same"] or sp["orig"]
+        base = {"service": service, "straight": sp["straight"], "d": size_in / 12.0, "kind": "sideport"}
+        a = dict(base, orig=spv, target=(service.Name, plain[0], plain[1]),
+                 name=u"{} | {} in | side-port valve: {} -> {}".format(service.Name, size_in, spv[1].Name, plain[1].Name))
+        b = dict(base, orig=plain, target=(service.Name, spv[0], spv[1]),
+                 name=u"{} | {} in | to a side-port valve: {} -> {}".format(service.Name, size_in, plain[1].Name, spv[1].Name))
+        busy = dict(base, kind="busy", orig=spv, target=(service.Name, plain[0], plain[1]),
+                    name=u"{} | {} in | side port connected, clicked: {} is left alone".format(
+                        service.Name, size_in, spv[1].Name))
+        cases.extend([a, b, busy])
+    usable = [x for x in plans if x[2]["straight"] is not None and x[2]["orig"] is not None]
+    if usable:
+        service, size_in, sp = usable[-1]
+        cand = sp["ends"] or sp["same"] or sp["orig"]
+        cases.append({"service": service, "straight": sp["straight"], "d": size_in / 12.0, "orig": sp["orig"],
+                      "kind": "alone", "target": (service.Name, cand[0], cand[1]),
+                      "name": u"{} | {} in | nothing connected, turned 90 deg: {} -> {}".format(
+                          service.Name, size_in, sp["orig"][1].Name, cand[1].Name)})
+    else:
+        skipped.append(u"nothing-connected case: no planned run")
+
+
 QUICK_KINDS = ["ends", "cross", "reducer", "same"]   # quick mode: one case per service, rotating
 
 
@@ -1430,6 +1724,11 @@ def add_new_cases(plans):
         if found:
             cases.extend(found)
             break
+    plug_cases = [c for c in cases if c["kind"] == "plug"]
+    if plug_cases:
+        pinned = dict(plug_cases[0], pin_plug=True, valve_end=1 - plug_cases[0].get("valve_end", 0))
+        pinned["name"] = plug_cases[0]["name"] + u" (plug pinned)"
+        cases.append(pinned)
     else:
         if not FULL:
             skipped.append(u"plug case: no service here has a tee and a plug or cap at {} in".format(PLUG_SIZE_IN))
@@ -1499,6 +1798,7 @@ def plan_cases(pb):
                     if not cases or cases[-1]["service"] is not service:
                         skipped.append(u"{} {} in: no swap could be set up".format(sname, size_in))
         add_new_cases(plans)
+        add_build22_1_cases(plans)
     except Exception as ex:
         plan_failures.append(u"{}\n{}".format(first_line(ex), traceback.format_exc()))
     finally:
@@ -1541,7 +1841,11 @@ try:
                 if pb.cancelled:
                     cancelled = True
                     break
-                results.append(run_case(case))
+                r_ = run_case(case)
+                if r_.get("not_run"):
+                    skipped.append(u"not run: " + r_["not_run"])
+                else:
+                    results.append(r_)
 finally:
     if handler is not None:
         try:
