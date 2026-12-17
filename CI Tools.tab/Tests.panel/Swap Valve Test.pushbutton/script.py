@@ -15,7 +15,7 @@ from System.Collections.Generic import List
 from pyrevit import revit, DB, forms, script
 
 TITLE = "Swap Valve Test"
-TEST_BUILD = "test 8"
+TEST_BUILD = "test 9"
 
 # ---- What to test -----------------------------------------------------------
 # Services in Chris's config (names as Revit lists them). Missing ones are reported and skipped.
@@ -605,7 +605,12 @@ def chain_from(conn, stop_ids):
 
 def gaps(part_ids):
     """Largest distance between connected connector pairs among these parts (feet)."""
-    worst = 0.0
+    return gap_where(part_ids)[0]
+
+
+def gap_where(part_ids):
+    """(largest gap in feet, text naming the two connectors where it is)."""
+    worst, where = 0.0, u""
     for eid in part_ids:
         e = doc.GetElement(eid)
         if e is None:
@@ -613,8 +618,12 @@ def gaps(part_ids):
         for c in get_connectors(e):
             pr = partner(c)
             if pr is not None:
-                worst = max(worst, c.Origin.DistanceTo(pr[1].Origin))
-    return worst
+                d = c.Origin.DistanceTo(pr[1].Origin)
+                if d > worst:
+                    worst = d
+                    where = u"between {} ({}) and {} ({})".format(
+                        describe(e), conn_label(c), describe(pr[0]), conn_label(pr[1]))
+    return worst, where
 
 
 def reachable(start):
@@ -687,7 +696,7 @@ def _exec_swap(ns):
 
 
 def run_swap(valve_ids, target_service, target_palette, target_btn, extra_ids=(), loop_ids=(),
-             targets=None, schedule=False):
+             targets=None, schedule=False, hooks=None):
     """Runs the real Swap Valve script on these valves (and extra selected elements), answering
     its prompts: picks the target valve from the list (targets: system -> (service, palette, button)
     or None to cancel the window for that system); the clicks come from loop_ids."""
@@ -710,6 +719,7 @@ def run_swap(valve_ids, target_service, target_palette, target_btn, extra_ids=()
         return None
 
     T = {"select": select, "alerts": [], "loop_ids": [id_value(x) for x in loop_ids], "schedule": schedule}
+    T.update(hooks or {})
     ids = list(valve_ids) + list(extra_ids)
     uidoc.Selection.SetElementIds(List[DB.ElementId](ids))
     ns = {"__name__": "__main__", "__file__": SWAP_SCRIPT, "__ci_test__": T}
@@ -871,8 +881,8 @@ def common_checks(C, new, stop_ids, max_id, pmi, res):
     net = reachable(new)
 
     def c_gaps():
-        worst = gaps([e.Id for e in net.values()])
-        return worst <= GAP_TOL_FT, u"largest {} in".format(inch(worst))
+        worst, where = gap_where([e.Id for e in net.values()])
+        return worst <= GAP_TOL_FT, u"largest {} in{}".format(inch(worst), u" " + where if where else u"")
     C.safe("no gaps at any connection", c_gaps)
 
     def c_strays():
@@ -1071,6 +1081,8 @@ def run_case(case):
         return run_alone_case(case)
     if case["kind"] == "busy":
         return run_busy_case(case)
+    if case["kind"] == "open":
+        return run_open_case(case)
     res = {"case": case["name"], "checks": [], "log": [], "pass": False}
     C = Checks(res)
     kind = case["kind"]
@@ -1370,6 +1382,98 @@ def run_batch_case(case):
             for b in runs:
                 for eid in reachable(doc.GetElement(b["pipe1"])):
                     nets[eid] = 1
+            strays = [describe(e) for e in DB.FilteredElementCollector(doc).OfClass(DB.FabricationPart)
+                      if id_value(e.Id) > max_id and id_value(e.Id) not in nets]
+            return not strays, u"; ".join(strays)
+        C.safe("no leftover or loose parts", c_strays)
+        res["pass"] = all(c["ok"] for c in res["checks"])
+        return res
+    except Exception as ex:
+        C.check("test ran without errors", False, u"{}\n{}".format(first_line(ex), traceback.format_exc()))
+        return res
+    finally:
+        try:
+            tg.RollBack()
+        except Exception:
+            pass
+
+
+def run_open_case(case):
+    """Two runs swapped in one click; on the first, Revit is made to refuse the other side's connect.
+    That side must be left open (nothing undone), listed with a link, and the second valve must
+    still be swapped and connected."""
+    res = {"case": case["name"], "checks": [], "log": [], "pass": False}
+    C = Checks(res)
+    del failure_log[:]
+    tg = DB.TransactionGroup(doc, "Swap Valve Test open side")
+    tg.Start()
+    try:
+        def build_both():
+            runs = []
+            for k in range(2):
+                b = build_run(case["service"], case["straight"], case["orig"][1], case["d"])
+                move_run(b, k)
+                runs.append(b)
+            return runs
+        runs = build_in(case, build_both, C)
+        if runs is None:
+            return res
+        C.check("build the test runs", True, u"2 runs")
+        max_id = 0
+        for b in runs:
+            max_id = max([max_id] + [id_value(e.Id) for e in reachable(doc.GetElement(b["pipe1"])).values()])
+        tgt = case["target"]
+        first = id_value(runs[0]["valve"])
+        ns, T = run_swap([b["valve"] for b in runs], tgt[0], tgt[1], tgt[2],
+                         hooks={"fail_other_side": [first]})
+        res["swap_message"] = T.get("final")
+        res["swap_log"] = swap_log(T)
+        res["revit_messages"] = list(failure_log)
+        res["problem_list"] = T.get("problem_list")
+        if not C.check("Swap Valve ran to the end", T.get("crash") is None, T.get("crash") or u""):
+            return res
+        results = T.get("results") or []
+        skipped = T.get("skipped") or []
+        C.check("both valves swapped (nothing undone)",
+                len([r for r in results if r["status"] == "swapped"]) == 2 and not skipped,
+                u"swapped {}, skipped {}: {}".format(len(results), len(skipped),
+                                                     u"; ".join(u(x["reason"]) for x in skipped)))
+        by_old = dict((r["old_id"], r) for r in results)
+        r1 = by_old.get(first) or {}
+        r2 = by_old.get(id_value(runs[1]["valve"])) or {}
+        C.check("first valve: Swap Valve reports the other side left open", r1.get("result_ok") == "open",
+                u(r1.get("result_msg") or u""))
+        new1 = doc.GetElement(DB.ElementId(r1["new_id"])) if r1.get("new_id") is not None else None
+        new2 = doc.GetElement(DB.ElementId(r2["new_id"])) if r2.get("new_id") is not None else None
+        if not C.check("both new valves placed", new1 is not None and new2 is not None):
+            return res
+        C.safe("first old valve removed, both pipes kept", lambda: (
+            doc.GetElement(runs[0]["valve"]) is None and doc.GetElement(runs[0]["pipe1"]) is not None
+            and doc.GetElement(runs[0]["pipe2"]) is not None, u""))
+        C.safe("first valve: one end connected, the other left open", lambda: (
+            sorted(c.IsConnected for c in inline_pair(new1)) == [False, True],
+            u", ".join(u"{}: {}".format(conn_label(c), c.IsConnected) for c in inline_pair(new1))))
+        C.safe("first valve: the open connection is recorded with the new valve's id", lambda: (
+            len(r1.get("open") or []) == 1 and id_value(new1.Id) in r1["open"][0]["ids"],
+            u"{}".format(r1.get("open"))))
+        C.safe("second valve: both ends connected (the run kept going)", lambda: (
+            r2.get("result_ok") is True and all(c.IsConnected for c in inline_pair(new2)),
+            u(r2.get("result_msg") or u"")))
+        C.safe("second valve: continuous pipe to pipe", lambda: (
+            id_value(runs[1]["pipe1"]) in reachable(new2) and id_value(runs[1]["pipe2"]) in reachable(new2), u""))
+        C.safe("the list of things to check has the open connection, with a link", lambda: (
+            len(T.get("problem_list") or []) == 1 and u"Left open" in u(T["problem_list"][0])
+            and u"[link" in u(T["problem_list"][0]) and u(id_value(new1.Id)) in u(T["problem_list"][0]),
+            u"; ".join(u(x) for x in T.get("problem_list") or [])))
+        C.safe("the message says a connection was left open", lambda: (
+            u"left open" in u(T.get("final") or u"").lower(), u(T.get("final") or u"")[:200]))
+
+        def c_strays():
+            nets = {}
+            for b in runs:
+                for k in ("pipe1", "pipe2"):
+                    for eid in reachable(doc.GetElement(b[k])):
+                        nets[eid] = 1
             strays = [describe(e) for e in DB.FilteredElementCollector(doc).OfClass(DB.FabricationPart)
                       if id_value(e.Id) > max_id and id_value(e.Id) not in nets]
             return not strays, u"; ".join(strays)
@@ -1705,6 +1809,15 @@ def add_build22_1_cases(plans):
                           service.Name, size_in, sp["orig"][1].Name, cand[1].Name)})
     else:
         skipped.append(u"nothing-connected case: no planned run")
+    # Revit refuses a connect: that side is left open, listed, and the run goes on
+    if usable:
+        service, size_in, sp = usable[0]
+        cand = sp["ends"] or sp["same"] or sp["orig"]
+        cases.append({"service": service, "straight": sp["straight"], "d": size_in / 12.0, "orig": sp["orig"],
+                      "kind": "open", "target": (service.Name, cand[0], cand[1]),
+                      "name": u"{} | {} in | 2 valves, Revit refuses the 1st one's other side: left open, "
+                              u"listed, 2nd still swapped: {} -> {}".format(
+                                  service.Name, size_in, sp["orig"][1].Name, cand[1].Name)})
 
 
 QUICK_KINDS = ["ends", "cross", "reducer", "same"]   # quick mode: one case per service, rotating

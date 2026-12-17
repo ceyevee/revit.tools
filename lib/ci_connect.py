@@ -21,6 +21,7 @@ LATERAL_TOL_FT = 0.01             # how far a part may sit off the pipe's center
 STRAIGHT_TYPES = ["Pipework"]     # service type values that are stretchable straight pipe
 MAX_CHAIN = 6                     # most fixed-length parts (adapter, flange, joint) to move
 LOOSE_MAX_PARTS = 6               # a free group (plug, cap, nipple...) bigger than this isn't slid
+OPEN = "open"                     # connect_elements result: everything placed, but a connect failed
 # -----------------------------------------------------------------------------
 
 
@@ -389,24 +390,53 @@ def align_to(doc, mover, fixed):
     return DB.FabricationPart.AlignPartByConnectors(doc, mover, fixed, 0.0)
 
 
-def join(doc, a, b):
-    """Connect two aligned connectors (Revit adds a joint if the content needs one)."""
-    try:
-        if DB.FabricationPart.ConnectAndCouple(doc, a, b):
-            return True
-    except Exception:
-        pass
-    try:
-        a.ConnectTo(b)
-        return True
-    except Exception:
-        return False
+# The Swap Valve Test can make joins fail on purpose (see test_fail_joins). Off in normal use.
+_test = {"fail_from": None, "calls": 0}
 
 
-def try_move_method(doc, chain, anchor, vfree, log):
+def test_fail_joins(fail_from):
+    """Test hook: from the fail_from-th join on (1 = every join), join() fails as if Revit said no.
+    None turns it off. Also restarts the count. Swap Valve calls it before every valve."""
+    _test["fail_from"] = fail_from
+    _test["calls"] = 0
+
+
+def join(doc, a, b, problems=None):
+    """Connect two aligned connectors with ConnectAndCouple only: Revit looks up and adds the joint
+    or coupling the service needs, like placing a fitting. If it fails, returns False and adds
+    {"ids": [the two part ids], "what": "part to part", "why": reason} to problems (a list)."""
+    _test["calls"] += 1
+    why = None
+    if _test["fail_from"] is not None and _test["calls"] >= _test["fail_from"]:
+        why = "made to fail by the Swap Valve Test"
+    else:
+        try:
+            if DB.FabricationPart.ConnectAndCouple(doc, a, b):
+                return True
+            why = "Revit said no (ConnectAndCouple returned false)"
+        except Exception as ex:
+            why = str(ex).strip().split("\n")[0] or "Revit raised an error"
+    if problems is not None:
+        try:
+            ids = [id_value(a.Owner.Id), id_value(b.Owner.Id)]
+            what = u"{} to {}".format(describe(a.Owner), describe(b.Owner))
+        except Exception:
+            ids, what = [], u"two parts"
+        problems.append({"ids": ids, "what": what, "why": why})
+    return False
+
+
+def _open_msg(done, problems, start):
+    """Message for an OPEN result: what was done, then each connection Revit refused."""
+    return u"{} But Revit wouldn't connect {}. Left open.".format(
+        done, u"; ".join(u"{} ({})".format(p["what"], p["why"]) for p in problems[start:]))
+
+
+def try_move_method(doc, chain, anchor, vfree, log, problems):
     """What Evolve's Connect Elements does: slide the rigid chain (adapter, flange...) to the valve
     while it is still attached to the pipe, and let Revit shorten/lengthen the pipe behind it.
-    Returns (ok, message) or None if this method didn't work (nothing is left changed)."""
+    Returns (True or OPEN, message), or None if this method didn't work (nothing is left changed).
+    OPEN: the chain was moved and the pipe stretched, but Revit wouldn't connect it to the valve."""
     if not chain:
         return None
     sub = DB.SubTransaction(doc)
@@ -445,11 +475,15 @@ def try_move_method(doc, chain, anchor, vfree, log):
                                inches(len_before), inches(pipe_now.CenterlineLength), intact))
         if gap_left > GAP_TOL_FT or far_moved > GAP_TOL_FT or not intact:
             raise Exception("Revit didn't stretch the pipe when the part moved")
-        if not join(doc, near_now, vfree):
-            raise Exception("couldn't connect the moved part to the valve")
-        sub.Commit()
-        return True, "Moved {} part(s) to the valve; the pipe changed length by {} in.".format(
+        start = len(problems)
+        joined = join(doc, near_now, vfree, problems)
+        done = "Moved {} part(s) to the valve; the pipe changed length by {} in.".format(
             len(chain), inches(abs(pipe_now.CenterlineLength - len_before)))
+        sub.Commit()
+        if not joined:
+            log.append("Move method: moved, but the last connect failed; left open")
+            return OPEN, _open_msg(done, problems, start)
+        return True, done
     except Exception as ex:
         log.append("Move method didn't work: {}".format(str(ex).strip().split("\n")[0]))
         try:
@@ -459,22 +493,31 @@ def try_move_method(doc, chain, anchor, vfree, log):
         return None
 
 
-def connect_elements(doc, nb, nconn, vfree, log=None):
+def connect_elements(doc, nb, nconn, vfree, log=None, problems=None):
     """Connect an open part end to a run of fab parts, like Evolve's Connect Elements tool:
     the part you connect TO stays put, and the run is moved and stretched to meet it.
 
     Takes:
       doc    the Revit document. Call it inside an open Transaction: it makes its own
-             SubTransaction and rolls that back on failure, so nothing is left half done.
+             SubTransaction and rolls that back when it can't line things up (False).
       nb     the first part of the run to bring over (pipe, adapter, flange, coupling, plug...).
       nconn  nb's open connector that should meet vfree. Must not be connected already.
       vfree  the open connector to connect to (Swap Valve: the new valve's free end). Its part
              never moves.
       log    optional list; one line per step and attempt is appended (Swap Valve prints it
              in its report when something fails).
+      problems  optional list; one entry per connection Revit refused (see join()), with the
+             two part ids so the caller can list them for the user.
 
-    Returns (ok, message): ok True when connected, False with the reason when not (then the
-    model is as it was before the call).
+    Returns (ok, message):
+      True   connected.
+      OPEN   ("open") everything was moved and stretched into place, but ConnectAndCouple
+             failed on one or more connections. Those stay open, nothing is undone, and each
+             one is in problems.
+      False  it couldn't line things up (reason in message). The model is as it was before.
+
+    Connections are made with ConnectAndCouple only, so Revit adds the joint or coupling the
+    service needs, the same as placing a fitting.
 
     What it moves, stretches or connects, tried in this order:
       1. A free group with nothing behind it (plug, cap, nipple and cap; up to LOOSE_MAX_PARTS
@@ -501,11 +544,14 @@ def connect_elements(doc, nb, nconn, vfree, log=None):
     """
     if log is None:
         log = []
+    if problems is None:
+        problems = []
+    start = len(problems)
     if nconn.IsConnected:
         return False, "the end next to the valve is already connected."
 
     # A free part (plug, cap, nipple and cap...) with nothing behind it: slide it onto the valve.
-    loose = connect_loose(doc, nb, nconn, vfree, log)
+    loose = connect_loose(doc, nb, nconn, vfree, log, problems)
     if loose is not None:
         return loose
 
@@ -556,7 +602,7 @@ def connect_elements(doc, nb, nconn, vfree, log=None):
     if anchor is None:
         return False, "no pipe that can stretch within {} parts of the valve (not counting joints).".format(MAX_CHAIN)
 
-    moved = try_move_method(doc, chain, anchor, vfree, log)
+    moved = try_move_method(doc, chain, anchor, vfree, log, problems)
     if moved is not None:
         return moved
 
@@ -598,8 +644,15 @@ def connect_elements(doc, nb, nconn, vfree, log=None):
             log.append("Step 2: part {} aligned".format(i + 1))
             near_c = cc(pid, n, "near end of part {}".format(i + 1))
             target = cc(target_id, target_cid, "connector to attach part {} to".format(i + 1))
-            if not join(doc, near_c, target):
-                raise Exception("Revit wouldn't connect part {} to the valve.".format(i + 1))
+            if not join(doc, near_c, target, problems):
+                # left open where it is, lined up; carry on from this part's own far end
+                log.append("Step 2: part {} lined up but NOT connected (left open)".format(i + 1))
+                found_part, found_near = get_element(doc, pid), n
+                fe = axis_ends(found_part, found_near) if found_part is not None else None
+                if fe is None:
+                    raise Exception("couldn't find the far end of part {} after moving it.".format(i + 1))
+                target_id, target_cid = pid, fe[1].Id
+                continue
             log.append("Step 2: part {} connected".format(i + 1))
             # Revit may have swapped the part for a new element: find what is attached now
             tc = cc(target_id, target_cid, "connector part {} was attached to".format(i + 1))
@@ -638,9 +691,8 @@ def connect_elements(doc, nb, nconn, vfree, log=None):
                 raise Exception(why)
         a_c = cc(anchor_id, anchor_near, "pipe end")
         t_c = cc(target_id, target_cid, "end of the last moved part")
-        if not join(doc, t_c, a_c):
-            raise Exception("Revit wouldn't connect the pipe to the {}.".format(
-                "valve" if not chain else "last moved part"))
+        if not join(doc, t_c, a_c, problems):
+            log.append("Step 3: pipe stretched but NOT connected (left open)")
         sub.Commit()
     except Exception as ex:
         try:
@@ -652,6 +704,8 @@ def connect_elements(doc, nb, nconn, vfree, log=None):
     info = "Moved {} part(s) to the valve and stretched the pipe by {} in.".format(
         len(chain), inches(abs(shift))) if chain else \
         "Stretched the pipe by {} in.".format(inches(abs(shift)))
+    if len(problems) > start:
+        return OPEN, _open_msg(info, problems, start)
     return True, info
 
 def partners_of(element):
@@ -701,9 +755,10 @@ def loose_group(start, blocked):
     return list(seen.values()), pinned
 
 
-def connect_loose(doc, nb, nconn, vfree, log):
+def connect_loose(doc, nb, nconn, vfree, log, problems):
     """Slide a free group (plug, cap...) onto the new valve's open end and connect it.
-    Returns (ok, message), or None when the far side isn't a free group."""
+    Returns (ok, message) with ok True, OPEN or False; None when the far side isn't a free group.
+    OPEN: slid into place, but Revit wouldn't connect it (left open there)."""
     group, pinned = loose_group(nb, set([id_value(vfree.Owner.Id)]))
     if group is None:
         return None
@@ -737,8 +792,8 @@ def connect_loose(doc, nb, nconn, vfree, log):
         near = connector_by_id(nb_now, nconn_id) if nb_now is not None else None
         if near is None:
             raise Exception("lost track of the {} after moving it.".format(what))
-        if not join(doc, near, vfree):
-            raise Exception("Revit wouldn't connect the {} to the valve.".format(what))
+        start = len(problems)
+        joined = join(doc, near, vfree, problems)
         doc.Regenerate()
         for gid in group_ids:
             e = get_element(doc, gid)
@@ -755,5 +810,8 @@ def connect_loose(doc, nb, nconn, vfree, log):
         except Exception:
             pass
         return False, str(ex).strip().split("\n")[0]
-    return True, "Slid the free part(s) on the other side ({}) onto the valve by {} in{}.".format(
+    done = "Slid the free part(s) on the other side ({}) onto the valve by {} in{}.".format(
         what, inches(vec.GetLength()), " (unpinned, slid and pinned again)" if repin else "")
+    if not joined:
+        return OPEN, _open_msg(done, problems, start)
+    return True, done

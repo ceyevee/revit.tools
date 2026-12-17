@@ -48,6 +48,13 @@ The repo root IS the extension folder: pyRevit clones it into
   plug/cap group, or move the rigid chain while attached so Revit stretches the pipe, else disconnect, align,
   stretch, connect) plus the part helpers it needs (get_connectors, axis_ends, service_type, join...). Revit API
   code: every model function takes `doc`, nothing keeps a document between runs. Swap Valve imports it (22.3).
+- Swap Valve build 22.4 (2026-12-17, agreed with Chris): join() is ConnectAndCouple ONLY (no ConnectTo fallback:
+  Revit adds the service's joint/coupling itself). A connect Revit refuses is NOT undone: connect_elements
+  returns ("open", msg), the parts stay moved/stretched, that connection stays open and goes in `problems`
+  (ids, what, why); the run keeps going. At the end, if anything is open or skipped, a pyRevit output window
+  (non-modal, movable) lists each with output.linkify (click = select + zoom). Test hook: `__ci_test__`
+  fail_other_side ids -> cx.test_fail_joins(2) (every join after the first fails); results in r["open"] and
+  T["problem_list"]. Test 9 adds the "open" case (2 valves, 1st refused, 2nd still swapped). Sim: quick 18, full 76.
 - `checks/check_xaml.py`: inline WPF windows (`NAME_XAML = u"""..."""`) must be well-formed and every handler must exist.
 - Swap Valve build 22 (2026-12-16): no modifier keys needed. Click with valves selected (model or schedule rows) =
   batch, one undo, the new-valve window once per system (cancel = that system's valves skipped), then click mode.
@@ -80,7 +87,7 @@ The repo root IS the extension folder: pyRevit clones it into
   skipped; not run if Revit won't connect to the port), a valve with nothing connected, tag check on every
   single case, a window check on every case (opens on the valve's own service, only its system), and three
   multi-valve cases (schedule batch, batch then clicks, clicks from nothing selected). Test clicks go through
-  the real click filter. Sim counts: quick 17, full 75. The sim uses Revit's short ServiceName.
+  the real click filter. Sim counts (test 8): quick 17, full 75. The sim uses Revit's short ServiceName.
 - Confirmed in Revit 2024 (run 5, build 21.1): GetTransform shows roll; RotateConnectedPartByConnector's sign is
   opposite to ours (Swap Valve measures and corrects either way); a leader tag's head lands away from the point
   given to IndependentTag.Create, so set TagHeadPosition after creating.

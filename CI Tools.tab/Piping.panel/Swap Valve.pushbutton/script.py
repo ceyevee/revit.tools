@@ -15,6 +15,7 @@ from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 from pyrevit import revit, DB, forms, script
 from pyrevit.framework import Windows, Controls, Media
 import ci_valvepicker as vp
+import ci_connect as cx
 from ci_connect import (JOINT_PARAM, SERVICE_TYPE_RULES, MAX_JOINT_CHAIN, LATERAL_TOL_FT, MAX_CHAIN,
                         id_value, get_connectors, diameter, inches, describe, get_element,
                         connector_by_id, service_type, is_joint, axis_ends, is_straight_part,
@@ -22,7 +23,7 @@ from ci_connect import (JOINT_PARAM, SERVICE_TYPE_RULES, MAX_JOINT_CHAIN, LATERA
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Swap Valve"
-BUILD = "build 22.3 (reconnect moved to lib/ci_connect.py connect_elements; no behavior change)"
+BUILD = "build 22.4 (a connect Revit refuses is left open and listed with zoom links; ConnectAndCouple only)"
 ABBR_PARAM = "eM_Service Abbreviation"   # the system, exactly (e.g. "CHWR")
 SIZE_TOL_FT = 0.002               # diameters closer than this (feet) count as the same size
 VALVE_WORD = "valve"              # a part/button with this word in its description or palette is a valve
@@ -525,6 +526,7 @@ def copy_pmi(part, values):
 
 # ---- Swapping one valve ----------------------------------------------------------------------
 notes = []          # per valve: things worth telling (cleared for each valve)
+problems = []       # per valve: connections Revit refused, left open (cleared for each valve)
 level_fallback = DB.ElementId.InvalidElementId
 try:
     level_fallback = doc.ActiveView.GenLevel.Id
@@ -565,9 +567,10 @@ def swap_one(old, entry):
     """Replace one valve. Returns a result dict. Raises Skip (nothing changed) when it can't."""
     del stretch_log[:]
     del notes[:]
+    del problems[:]
     res = {"old_id": id_value(old.Id), "old": describe(old), "status": None, "reason": "",
            "new_id": None, "result_ok": None, "result_msg": "", "side": "", "pmi_copied": [],
-           "pmi_failed": [], "tags_made": 0, "log": stretch_log, "notes": notes, "before": []}
+           "pmi_failed": [], "tags_made": 0, "log": stretch_log, "notes": notes, "before": [], "open": []}
     try:
         res["before"] = snapshot_lines([old])
     except Exception as ex:
@@ -632,7 +635,7 @@ def swap_one(old, entry):
         if not DB.FabricationPart.AlignPartByConnectors(doc, mover, fixed, 0.0):
             raise Exception("Revit couldn't align the new valve to the neighbor.")
         mover = connector_by_id(part, mover.Id)
-        if not join(doc, mover, fixed):
+        if not join(doc, mover, fixed, problems):
             notes.append("Placed and aligned, but couldn't connect the first side.")
         return mover.Id
 
@@ -710,7 +713,8 @@ def swap_one(old, entry):
             elif vfree.IsConnected:
                 res["result_ok"], res["result_msg"] = None, "the valve's other end is already connected."
             else:
-                res["result_ok"], res["result_msg"] = connect_elements(doc, other_nb, other_nconn, vfree, stretch_log)
+                res["result_ok"], res["result_msg"] = connect_elements(
+                    doc, other_nb, other_nconn, vfree, stretch_log, problems)
             if tag_infos:
                 res["tags_made"], tfail = recreate_tags(part, tag_infos)
                 notes.extend(tfail)
@@ -1222,7 +1226,7 @@ def write_report(results, skipped, modes):
     L.append(u"Swapped: {}  | skipped: {}".format(len(results), len(skipped)))
     L.append(u"")
     for r in list(results) + list(skipped):
-        if r["status"] == "swapped" and not r["notes"] and not r["pmi_failed"]:
+        if r["status"] == "swapped" and not r["notes"] and not r["pmi_failed"] and not r.get("open"):
             continue
         L.append(u"=== {} {}: {} ===".format(r["status"].upper(), r["old_id"], _u(r["old"])))
         if r.get("reason"):
@@ -1233,6 +1237,8 @@ def write_report(results, skipped, modes):
         if r.get("new_name"):
             L.append(u"New valve: " + _u(r["new_name"]))
         L.extend(u"Note: " + _u(x) for x in r["notes"])
+        L.extend(u"LEFT OPEN: {} ({}) ids {}".format(_u(p["what"]), _u(p["why"]), p["ids"])
+                 for p in r.get("open") or [])
         if r["pmi_failed"]:
             L.append(u"PMI not copied: " + u"; ".join(_u(x) for x in r["pmi_failed"]))
         L.append(u"--- log")
@@ -1377,7 +1383,7 @@ def swap_and_record(v):
     old_id = id_value(v.Id)
     old = get_element(doc, old_id)
     rec = {"old_id": old_id, "old": describe(v), "status": "skipped", "reason": "", "log": [],
-           "notes": [], "pmi_failed": [], "pmi_copied": [], "side": "", "before": []}
+           "notes": [], "pmi_failed": [], "pmi_copied": [], "side": "", "before": [], "open": []}
     if old is None:
         rec["reason"] = "it no longer exists (an earlier swap replaced it)."
         skipped.append(rec)
@@ -1392,9 +1398,12 @@ def swap_and_record(v):
         rec["reason"] = "it's on {}, and the new valve is {}.".format(sysname, entry.system)
         skipped.append(rec)
         return rec
+    # test hook: the Swap Valve Test makes this valve's connects after the first one fail
+    fail = _T.get("fail_other_side") if _T is not None else None
+    cx.test_fail_joins(2 if fail and old_id in fail else None)
     try:
         r = swap_one(old, entry)
-        r["log"], r["notes"] = list(stretch_log), list(notes)
+        r["log"], r["notes"], r["open"] = list(stretch_log), list(notes), list(problems)
         r["new_name"] = entry.name
         results.append(r)
         if r["new_id"] is not None:
@@ -1415,7 +1424,9 @@ def swap_and_record(v):
 
 def single_message(r):
     msg = "Placed: {}".format(r.get("new_name", ""))
-    if r["result_ok"]:
+    if r["result_ok"] == cx.OPEN:
+        msg += "\nOther side LEFT OPEN: " + r["result_msg"]
+    elif r["result_ok"]:
         msg += "\nConnected the other side. " + r["result_msg"]
     elif r["result_msg"]:
         msg += "\nNo connection made on the other side: {}".format(r["result_msg"])
@@ -1431,6 +1442,9 @@ def single_message(r):
         msg += "\nTags re-created: {}".format(r["tags_made"])
     if r["notes"]:
         msg += "\n\n" + "\n".join(r["notes"])
+    if r.get("open"):
+        msg += "\n\nThe connection(s) left open are listed in the window that opens next: " \
+               "click one to select and zoom to it."
     return msg
 
 
@@ -1455,6 +1469,10 @@ def summary(rs, sk, ign, clicked):
             msg += "\n- {} (id {}): {}".format(x["old"], x["old_id"], x["reason"])
         if len(sk) > SKIP_LIST_MAX:
             msg += "\n- ...and {} more (see the report)".format(len(sk) - SKIP_LIST_MAX)
+    n_open = sum(len(r.get("open") or []) for r in rs)
+    if n_open:
+        msg += "\n\n{} connection(s) Revit wouldn't make were left open. They're listed in the " \
+               "window that opens next: click one to select and zoom to it.".format(n_open)
     issues = [r for r in rs if r["notes"] or r["pmi_failed"]]
     if issues:
         msg += "\n\n{} swapped valve(s) have notes in the report.".format(len(issues))
@@ -1462,7 +1480,8 @@ def summary(rs, sk, ign, clicked):
 
 
 def has_trouble(rs, sk):
-    return bool(sk) or any(r["status"] != "swapped" or r["notes"] or r["pmi_failed"] for r in rs)
+    return bool(sk) or any(r["status"] != "swapped" or r["notes"] or r["pmi_failed"] or r.get("open")
+                           for r in rs)
 
 
 def report_for(rs, sk):
@@ -1477,6 +1496,44 @@ def report_for(rs, sk):
                 pass
     rp = write_report(rs, sk, modes)
     return "\n\nReport saved (send it to Claude if something is off):\n" + rp if rp else ""
+
+
+def problem_lines(rs, sk, link):
+    """One line per connection left open and per valve not swapped, each with link(ids): a
+    clickable link that selects and zooms to those parts. Empty when nothing needs a look."""
+    out = []
+    for r in rs:
+        for p in r.get("open") or []:
+            out.append(u"- **Left open:** {} ({}). New valve id {}. {}".format(
+                _u(p["what"]), _u(p["why"]), r.get("new_id"), link(p["ids"] or [r.get("new_id")])))
+    for x in sk:
+        here = get_element(doc, x["old_id"]) is not None
+        out.append(u"- **Not swapped:** {} (id {}): {} {}".format(
+            _u(x["old"]), x["old_id"], _u(x["reason"]), link([x["old_id"]]) if here else u"(gone)"))
+    return out
+
+
+def show_problem_list(rs, sk):
+    """At the end of the run: a pyRevit output window (stays open, can be moved, doesn't block
+    Revit) listing what needs a look, each with a link that selects and zooms to the parts."""
+    if _T is not None:
+        _T["problem_list"] = problem_lines(rs, sk, lambda ids: u"[link {}]".format(ids))
+        return
+    try:
+        output = script.get_output()
+
+        def link(ids):
+            return output.linkify([DB.ElementId(n) for n in ids if n is not None], title=u"select and zoom")
+        lines = problem_lines(rs, sk, link)
+        if not lines:
+            return
+        output.set_title(u"{}: check these".format(TITLE))
+        output.print_md(u"### {}: {} item(s) to check".format(TITLE, len(lines)))
+        output.print_md(u"Click a link to select those parts and zoom to them. Close this window when done.")
+        for line in lines:
+            output.print_md(line)
+    except Exception as ex:
+        show(u"Couldn't open the list of things to check ({}). See the report.".format(first_line(ex)), False)
 
 
 def show(msg, quiet):
@@ -1606,6 +1663,10 @@ try:
     uidoc.Selection.SetElementIds(List[DB.ElementId]([DB.ElementId(n) for n in sel]))
 except Exception:
     pass
+
+# anything left open or not swapped: one list to click through, in a window that doesn't block Revit
+if any(r.get("open") for r in results) or skipped:
+    show_problem_list(results, skipped)
 
 if _T is not None:
     _T["final"] = (_T.get("shown") or [""])[-1]
