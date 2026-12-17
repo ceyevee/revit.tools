@@ -3,6 +3,6 @@ tooltip: >-
   Just click it. With valves selected (in the model, or rows in a valve schedule) they are all swapped together
   (one undo). With nothing selected, click the valves to swap one by one. The new-valve window opens once per
   system and lists only that system's services (by eM_Service Abbreviation), with your last valve highlighted
-  (Enter). Each old valve is replaced at its own size and rotation, PMI values and tags carry over, and both sides
+  (Enter). Type in its search box to find a valve by name in every service of that system (e.g. Nibco). Each old valve is replaced at its own size and rotation, PMI values and tags carry over, and both sides
   are connected; a pinned plug or cap is slid on and pinned again; a valve with nothing connected is swapped in
   place. Valves with a side port (like lug butterfly valves) work. Keep clicking valves; Esc stops.

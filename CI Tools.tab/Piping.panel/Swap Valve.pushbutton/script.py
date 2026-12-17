@@ -13,11 +13,12 @@ import datetime
 import traceback
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 from pyrevit import revit, DB, forms, script
+from pyrevit.framework import Windows, Controls, Media
 import ci_valvepicker as vp
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Swap Valve"
-BUILD = "build 22.2 (bigger window text; red heading)"
+BUILD = "build 22.2 (new valve window: restyled, search by valve name across the system's services)"
 JOINT_PARAM = "eM_Service Type"   # parameter that marks an element as a joint
 # What to do with a part of each service type that sits between the valve and the pipe/fitting:
 #   "delete" - auto-generated joint: deleted on both sides (Revit re-adds it when connecting)
@@ -1489,41 +1490,189 @@ class ValveList(object):
 PICKER_XAML = u"""
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Swap Valve - pick the new valve" Width="1100" Height="860" FontSize="18"
+        Title="Swap Valve" Width="1100" Height="860" FontSize="18" FontFamily="Segoe UI"
+        Background="#F5F6F8" Foreground="#1D2330"
         WindowStartupLocation="CenterScreen" ShowInTaskbar="False">
-  <Grid Margin="10">
-    <Grid.RowDefinitions>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="*"/>
-      <RowDefinition Height="Auto"/>
-    </Grid.RowDefinitions>
-    <TextBlock x:Name="t_info" Grid.Row="0" TextWrapping="Wrap" Margin="0,0,0,10"
-               FontWeight="Bold" Foreground="Red" TextDecorations="Underline"/>
-    <DockPanel Grid.Row="1" Margin="0,0,0,6">
-      <TextBlock Text="Service:" VerticalAlignment="Center" Margin="0,0,6,0"/>
-      <CheckBox x:Name="c_all" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="10,0,0,0"
-                Content="Every part, not just valves" Checked="on_change" Unchecked="on_change"/>
-      <ComboBox x:Name="c_service" SelectionChanged="on_change"/>
-    </DockPanel>
-    <DockPanel Grid.Row="2" Margin="0,0,0,6">
-      <TextBlock Text="Search:" VerticalAlignment="Center" Margin="0,0,9,0"/>
-      <TextBox x:Name="t_search" TextChanged="on_change" KeyDown="on_search_key"/>
-    </DockPanel>
-    <ListBox x:Name="l_items" Grid.Row="3" MouseDoubleClick="on_place"/>
-    <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
-      <TextBlock Text="Your last valve for this system is highlighted: Enter places it. Double-click works too."
-                 VerticalAlignment="Center" Foreground="Gray" Margin="0,0,12,0"/>
-      <Button x:Name="b_place" Content="Place" Width="135" Height="45" IsDefault="True" Click="on_place"/>
-      <Button Content="Cancel" Width="135" Height="45" Margin="12,0,0,0" IsCancel="True"/>
-    </StackPanel>
-  </Grid>
+  <Window.Resources>
+    <SolidColorBrush x:Key="Blue" Color="#1E88E5"/>
+    <SolidColorBrush x:Key="Muted" Color="#6B7585"/>
+    <SolidColorBrush x:Key="Line" Color="#E4E7EC"/>
+    <Style x:Key="Chip" TargetType="Border">
+      <Setter Property="CornerRadius" Value="14"/>
+      <Setter Property="Padding" Value="12,3"/>
+      <Setter Property="Margin" Value="0,0,8,0"/>
+      <Setter Property="Background" Value="#EEF1F5"/>
+    </Style>
+    <Style x:Key="FlatButton" TargetType="Button">
+      <Setter Property="Width" Value="150"/>
+      <Setter Property="Height" Value="48"/>
+      <Setter Property="Margin" Value="12,0,0,0"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="bd" CornerRadius="8" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="Opacity" Value="0.85"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Switch" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <StackPanel Orientation="Horizontal" Background="Transparent">
+              <Border x:Name="track" Width="38" Height="20" CornerRadius="10" Background="#C9CED6">
+                <Ellipse x:Name="knob" Width="14" Height="14" Fill="White" HorizontalAlignment="Left" Margin="3,0,0,0"/>
+              </Border>
+              <ContentPresenter VerticalAlignment="Center" Margin="10,0,0,0"/>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="track" Property="Background" Value="#1E88E5"/>
+                <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
+                <Setter TargetName="knob" Property="Margin" Value="0,0,3,0"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Row" TargetType="ListBoxItem">
+      <Setter Property="Margin" Value="8,2"/>
+      <Setter Property="Padding" Value="14,8"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <Border x:Name="bd" CornerRadius="7" Background="Transparent" BorderThickness="4,0,0,0"
+                    BorderBrush="Transparent" Padding="{TemplateBinding Padding}">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="#F3F6FA"/>
+              </Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="#E8F2FD"/>
+                <Setter TargetName="bd" Property="BorderBrush" Value="#1E88E5"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Head" TargetType="ListBoxItem">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="IsHitTestVisible" Value="False"/>
+      <Setter Property="Margin" Value="18,12,8,4"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <ContentPresenter/>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1"
+            Padding="28,18,28,16">
+      <StackPanel>
+        <TextBlock Text="REPLACING" FontSize="13" FontWeight="Bold" Foreground="{StaticResource Muted}"/>
+        <TextBlock x:Name="t_info" FontSize="24" FontWeight="ExtraBold" Foreground="#E53935"
+                   TextDecorations="Underline" TextWrapping="Wrap" Margin="0,6,0,12"/>
+        <WrapPanel x:Name="p_chips"/>
+      </StackPanel>
+    </Border>
+    <Grid DockPanel.Dock="Bottom" Margin="28,16,28,20">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <TextBlock Grid.Column="0" FontSize="14" Foreground="{StaticResource Muted}" VerticalAlignment="Center"
+                 TextWrapping="Wrap"><Bold>Enter</Bold> places the highlighted valve  ·  <Bold>Double-click</Bold> works too  ·  <Bold>Esc</Bold> cancels</TextBlock>
+      <Button Grid.Column="1" Content="Cancel" IsCancel="True" Style="{StaticResource FlatButton}"
+              Background="White" Foreground="#1D2330" BorderBrush="#CFD5DE" BorderThickness="1"/>
+      <Button x:Name="b_place" Grid.Column="2" Content="Place valve" IsDefault="True" Click="on_place"
+              Style="{StaticResource FlatButton}" Background="{StaticResource Blue}" Foreground="White"
+              BorderThickness="0"/>
+    </Grid>
+    <Grid Margin="28,14,28,0">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+      </Grid.RowDefinitions>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="1.3*"/>
+        <ColumnDefinition Width="14"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+      <Border Grid.Row="0" Grid.Column="0" Height="52" CornerRadius="8" Background="White"
+              BorderBrush="{StaticResource Blue}" BorderThickness="2">
+        <Grid Margin="14,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock Grid.Column="0" Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="18"
+                     Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+          <TextBlock x:Name="t_hint" Grid.Column="1" Text="Search valves...  e.g. Nibco, butterfly, BA-400"
+                     Foreground="#9AA3B0" VerticalAlignment="Center" IsHitTestVisible="False" Margin="3,0,0,0"/>
+          <TextBox x:Name="t_search" Grid.Column="1" Background="Transparent" BorderThickness="0"
+                   VerticalAlignment="Center" TextChanged="on_change" KeyDown="on_search_key"/>
+        </Grid>
+      </Border>
+      <Border Grid.Row="0" Grid.Column="2" Height="52" CornerRadius="8" Background="White"
+              BorderBrush="#D5DAE2" BorderThickness="1" Padding="12,2,8,2">
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Top" Text="SERVICE" FontSize="11" FontWeight="Bold"
+                     Foreground="{StaticResource Muted}" Margin="2,0,0,0"/>
+          <ComboBox x:Name="c_service" FontSize="16" SelectionChanged="on_change" BorderThickness="0"
+                    Background="White"/>
+        </DockPanel>
+      </Border>
+      <DockPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="3" Margin="0,12">
+        <TextBlock x:Name="t_count" DockPanel.Dock="Right" FontSize="15" Foreground="{StaticResource Muted}"
+                   VerticalAlignment="Center"/>
+        <CheckBox x:Name="c_all" Style="{StaticResource Switch}" FontSize="15" VerticalAlignment="Center"
+                  Content="Every part, not just valves" Checked="on_change" Unchecked="on_change"/>
+      </DockPanel>
+      <Border Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3" CornerRadius="10" Background="White"
+              BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="0,6">
+        <ListBox x:Name="l_items" BorderThickness="0" Background="Transparent"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" MouseDoubleClick="on_place"/>
+      </Border>
+    </Grid>
+  </DockPanel>
 </Window>
 """
 
 
+def size_text(inches_value):
+    """4.0 -> '4"', 2.5 -> '2.5"'."""
+    try:
+        v = round(float(inches_value), 3)
+    except Exception:
+        return u""
+    if v <= 0:
+        return u""
+    return (u"{}".format(int(v)) if v == int(v) else u"{}".format(v)) + u'"'
+
+
 class PickerWindow(forms.WPFWindow):
+    """The new-valve window (build 22.2 look, Chris picked mockup v5 on 2026-12-17)."""
     def __init__(self, valve_list, recent, choices, system, info):
         forms.WPFWindow.__init__(self, PICKER_XAML, literal_string=True)
         self.valve_list = valve_list
@@ -1532,8 +1681,17 @@ class PickerWindow(forms.WPFWindow):
         self.system = system
         self.chosen = None
         self.rows = []
-        self.t_info.Text = info
-        self.c_service.ItemsSource = list(choices) + [vp.ALL_SERVICES]
+        self.ready = False
+        self.t_info.Text = info.get("title", u"")
+        for text, strong in info.get("chips", []):
+            if text:
+                self.p_chips.Children.Add(self._chip(text, strong))
+        # the dropdown shows short names (as parts show them); full names are kept alongside
+        self.services = list(choices) + [vp.ALL_SERVICES]
+        shorts = [vp.short_name(x) for x in choices]
+        self.c_service.ItemsSource = [x if shorts.count(x) == 1 else full
+                                      for x, full in zip(shorts, choices)] + [vp.ALL_SERVICES]
+        self.ready = True
         self.c_service.SelectedIndex = 0
         self.refresh()
         try:
@@ -1541,23 +1699,136 @@ class PickerWindow(forms.WPFWindow):
         except Exception:
             pass
 
+    @staticmethod
+    def _brush(hex_color):
+        return Media.BrushConverter().ConvertFromString(hex_color)
+
+    def _chip(self, text, strong):
+        b = Controls.Border()
+        b.Style = self.FindResource("Chip")
+        t = Controls.TextBlock()
+        t.Text = text
+        t.FontSize = 14
+        if strong:
+            b.Background = self._brush("#E53935")
+            t.Foreground = self._brush("#FFFFFF")
+            t.FontWeight = Windows.FontWeights.Bold
+        else:
+            t.Foreground = self._brush("#3C4656")
+        b.Child = t
+        return b
+
+    def _header(self, row):
+        p = Controls.StackPanel()
+        p.Orientation = Controls.Orientation.Horizontal
+        t = Controls.TextBlock()
+        t.Text = row["title"]
+        t.FontSize = 12.5
+        t.FontWeight = Windows.FontWeights.Bold
+        t.Foreground = self._brush("#6B7585")
+        t.VerticalAlignment = Windows.VerticalAlignment.Center
+        p.Children.Add(t)
+        n = Controls.Border()
+        n.CornerRadius = Windows.CornerRadius(9)
+        n.Background = self._brush("#EEF1F5")
+        n.Padding = Windows.Thickness(8, 0, 8, 1)
+        n.Margin = Windows.Thickness(10, 0, 0, 0)
+        c = Controls.TextBlock()
+        c.Text = u"{}".format(row["count"])
+        c.FontSize = 11
+        c.Foreground = self._brush("#6B7585")
+        n.Child = c
+        p.Children.Add(n)
+        item = Controls.ListBoxItem()
+        item.Style = self.FindResource("Head")
+        item.Content = p
+        return item
+
+    def _valve(self, row):
+        g = Controls.Grid()
+        for w in (Windows.GridLength.Auto, Windows.GridLength(1, Windows.GridUnitType.Star), Windows.GridLength.Auto):
+            cd = Controls.ColumnDefinition()
+            cd.Width = w
+            g.ColumnDefinitions.Add(cd)
+        dot = Controls.Border()
+        dot.Width = dot.Height = 30
+        dot.CornerRadius = Windows.CornerRadius(15)
+        dot.Background = self._brush("#1E88E5" if row["recent"] else "#EEF1F5")
+        dot.Margin = Windows.Thickness(0, 0, 14, 0)
+        dot.VerticalAlignment = Windows.VerticalAlignment.Center
+        mark = Controls.TextBlock()
+        mark.Text = u"\u2605" if row["recent"] else u"\u25C9"
+        mark.FontSize = 15
+        mark.Foreground = self._brush("#FFFFFF" if row["recent"] else "#7A8699")
+        mark.HorizontalAlignment = Windows.HorizontalAlignment.Center
+        mark.VerticalAlignment = Windows.VerticalAlignment.Center
+        dot.Child = mark
+        g.Children.Add(dot)
+        words = Controls.StackPanel()
+        name = Controls.TextBlock()
+        name.Text = row["name"]
+        name.FontWeight = Windows.FontWeights.SemiBold
+        name.TextTrimming = Windows.TextTrimming.CharacterEllipsis
+        sub = Controls.TextBlock()
+        sub.Text = row["sub"]
+        sub.FontSize = 13
+        sub.Foreground = self._brush("#6B7585")
+        words.Children.Add(name)
+        words.Children.Add(sub)
+        Controls.Grid.SetColumn(words, 1)
+        g.Children.Add(words)
+        item = Controls.ListBoxItem()
+        item.Style = self.FindResource("Row")
+        item.Content = g
+        # 'Enter' badge on the highlighted row
+        badge = Controls.Border()
+        badge.CornerRadius = Windows.CornerRadius(5)
+        badge.Background = self._brush("#1E88E5")
+        badge.Padding = Windows.Thickness(9, 2, 9, 3)
+        badge.VerticalAlignment = Windows.VerticalAlignment.Center
+        bt = Controls.TextBlock()
+        bt.Text = u"Enter \u21b5"
+        bt.FontSize = 12
+        bt.Foreground = self._brush("#FFFFFF")
+        badge.Child = bt
+        bind = Windows.Data.Binding("IsSelected")
+        bind.Source = item
+        bind.Converter = Controls.BooleanToVisibilityConverter()
+        badge.SetBinding(Windows.UIElement.VisibilityProperty, bind)
+        Controls.Grid.SetColumn(badge, 2)
+        g.Children.Add(badge)
+        return item
+
     def refresh(self):
-        choice = self.c_service.SelectedItem or vp.ALL_SERVICES
+        if not self.ready:
+            return
+        i = self.c_service.SelectedIndex
+        choice = self.services[i] if 0 <= i < len(self.services) else vp.ALL_SERVICES
         if choice == vp.ALL_SERVICES:
             self.valve_list.read_all()
-        self.rows = vp.rows(self.catalog, self.recent, choice, self.system,
-                            self.t_search.Text or u"", not bool(self.c_all.IsChecked))
-        self.l_items.ItemsSource = [r[0] for r in self.rows]
+        query = self.t_search.Text or u""
+        valves_only = not bool(self.c_all.IsChecked)
+        self.rows = vp.rows(self.catalog, self.recent, choice, self.system, query, valves_only,
+                            search_services=self.services)
+        self.t_hint.Visibility = Windows.Visibility.Collapsed if query else Windows.Visibility.Visible
+        self.t_count.Text = vp.count_text(self.catalog, choice, query, valves_only, self.services)
+        self.l_items.Items.Clear()
+        for row in vp.layout(self.rows):
+            self.l_items.Items.Add(self._header(row) if row["kind"] == "header" else self._valve(row))
         for i, r in enumerate(self.rows):
             if r[1] is not None:
                 self.l_items.SelectedIndex = i
+                self.l_items.ScrollIntoView(self.l_items.Items[i])
                 break
 
     def on_change(self, sender, args):
         try:
             self.refresh()
-        except Exception:
-            pass
+        except Exception as ex:
+            try:
+                self.t_count.Text = u"List error: {}".format(first_line(ex))
+            except Exception:
+                pass
 
     def on_search_key(self, sender, args):
         try:
@@ -1795,12 +2066,13 @@ def entry_for(vs, sysname, remember_cancel):
         return chosen[sysname]
     home = home_service_of(vs)
     if len(vs) > 1:
-        info = u"Replacing {} {} valves{}. Pick the new valve once; each one is placed at its own size.".format(
-            len(vs), sysname or u"", u" (mostly {})".format(home) if home else u"")
+        info = {"title": u"{} {} VALVES".format(len(vs), sysname or u"").replace(u"  ", u" ").upper(),
+                "chips": [(sysname, True), (u"mostly {}".format(home) if home else u"", False),
+                          (u"each placed at its own size", False)]}
     else:
-        info = u"Replacing: {} ({} in){}".format(
-            describe(vs[0]), max([inches(diameter(c)) for c in inline_pair(vs[0]) or []] or [0]),
-            u"  in  {}".format(home) if home else u"")
+        size = size_text(max([inches(diameter(c)) for c in inline_pair(vs[0]) or []] or [0]))
+        info = {"title": (_u(describe(vs[0])) + (u"  \u00b7  " + size if size else u"")).upper(),
+                "chips": [(sysname, True), (home or u"", False)]}
     e, mode = choose_entry(valve_list, state["recent"], home, info, sysname)
     if e is not None:
         chosen[sysname] = e

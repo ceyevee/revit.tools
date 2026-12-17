@@ -18,6 +18,9 @@ python3 -I checks/check_xaml.py "${scripts[@]}" || status=1
 echo "== Valve picker logic (lib/ci_valvepicker.py)"
 python3 checks/sim/test_picker.py || status=1
 dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll run checks/sim/test_picker.py || status=1
+echo "== Valve window code (Swap Valve PickerWindow, stand-in controls)"
+python3 checks/sim/test_window.py || status=1
+dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll run checks/sim/test_window.py || status=1
 echo "== Simulated run: Swap Valve Test (fab simulator, not Revit)"
 sv="CI Tools.tab/Tests.panel/Swap Valve Test.pushbutton/script.py"
 pycheck="dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll"

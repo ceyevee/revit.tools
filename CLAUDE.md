@@ -65,6 +65,12 @@ The repo root IS the extension folder: pyRevit clones it into
   A pinned dead-end plug/cap is unpinned, slid, pinned again. A valve with nothing connected is swapped in
   place (centered, roll matched with ElementTransformUtils.RotateElement). Skips show an OK box (toasts may
   never appear on Chris's PC). Shift/Ctrl modifiers removed.
+- Swap Valve build 22.2 (2026-12-17, Chris picked mockup v5): restyled light window (red bold underlined caps
+  heading, system/service chips, search box with hint, service dropdown in short names, switch for "every part",
+  count, rows with service headings + counts, name and palette line, blue Place button). Search matches the valve
+  NAME and PALETTE only, never the service ("Nibco" = Nibco valves), and while typing it searches every service in
+  the dropdown (the picked one first). Rows are built in code (vp.layout); `checks/sim/test_window.py` runs the
+  window class against stand-in controls on both engines.
 - Swap Valve Test cases (test 8): same/ends/cross/reducer, plug and cap on a tee branch (+ one with the plug
   pinned), rotation 0/45/90/180, side-port valve both ways + one with its side port connected (clicked, must be
   skipped; not run if Revit won't connect to the port), a valve with nothing connected, tag check on every
