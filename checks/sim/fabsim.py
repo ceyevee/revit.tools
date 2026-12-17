@@ -296,6 +296,11 @@ class FabricationPart(object):
         svc = a.Owner._btn._service
         chain = svc._chain_between(b._body, a._body)     # listed from b's side
         if not chain:
+            # Revit 2024 (run 8, 2026-12-17): when the service puts nothing between two fittings
+            # (cap screw set to a lug/flange valve, threaded plug or reducing coupling to a valve),
+            # ConnectAndCouple returns false and connects nothing. (A straight pipe end still connects.)
+            if not isinstance(a.Owner.Location, LocationCurve) and not isinstance(b.Owner.Location, LocationCurve):
+                return False
             a.ConnectTo(b)
             return True
         total = sum(btn._len for btn in chain)

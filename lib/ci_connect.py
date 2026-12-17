@@ -401,10 +401,23 @@ def test_fail_joins(fail_from):
     _test["calls"] = 0
 
 
+def mates_directly(a, b):
+    """True when two connectors already sit on each other: same point, facing, same size."""
+    try:
+        return (a.Origin.DistanceTo(b.Origin) <= GAP_TOL_FT
+                and a.CoordinateSystem.BasisZ.DotProduct(b.CoordinateSystem.BasisZ) < -0.99
+                and abs(diameter(a) - diameter(b)) <= 1e-3)
+    except Exception:
+        return False
+
+
 def join(doc, a, b, problems=None):
-    """Connect two aligned connectors with ConnectAndCouple only: Revit looks up and adds the joint
-    or coupling the service needs, like placing a fitting. If it fails, returns False and adds
-    {"ids": [the two part ids], "what": "part to part", "why": reason} to problems (a list)."""
+    """Connect two aligned connectors. ConnectAndCouple first: Revit looks up and adds the joint
+    or coupling the service needs, like placing a fitting. Revit says no when the service puts
+    nothing between the two (cap screw set to a lug valve, threaded plug or reducing coupling to a
+    valve: run 8, Revit 2024); if the ends already sit on each other they're connected directly.
+    Anything else returns False and adds {"ids": [the two part ids], "what": "part to part",
+    "why": reason} to problems (a list)."""
     _test["calls"] += 1
     why = None
     if _test["fail_from"] is not None and _test["calls"] >= _test["fail_from"]:
@@ -416,6 +429,14 @@ def join(doc, a, b, problems=None):
             why = "Revit said no (ConnectAndCouple returned false)"
         except Exception as ex:
             why = str(ex).strip().split("\n")[0] or "Revit raised an error"
+        if mates_directly(a, b):
+            try:
+                a.ConnectTo(b)
+                return True
+            except Exception as ex:
+                why = u"{}; direct connect failed too: {}".format(why, str(ex).strip().split("\n")[0])
+        else:
+            why = u"{}; the ends don't sit on each other".format(why)
     if problems is not None:
         try:
             ids = [id_value(a.Owner.Id), id_value(b.Owner.Id)]
@@ -516,8 +537,9 @@ def connect_elements(doc, nb, nconn, vfree, log=None, problems=None):
              one is in problems.
       False  it couldn't line things up (reason in message). The model is as it was before.
 
-    Connections are made with ConnectAndCouple only, so Revit adds the joint or coupling the
-    service needs, the same as placing a fitting.
+    Connections are made with ConnectAndCouple, so Revit adds the joint or coupling the service
+    needs, the same as placing a fitting. Where the service puts nothing between two parts that
+    already sit on each other, they're connected directly (see join()).
 
     What it moves, stretches or connects, tried in this order:
       1. A free group with nothing behind it (plug, cap, nipple and cap; up to LOOSE_MAX_PARTS
