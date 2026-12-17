@@ -44,6 +44,10 @@ The repo root IS the extension folder: pyRevit clones it into
   through its `__ci_test__` hooks, checks results, rolls everything back, writes a report.
 - `lib/ci_valvepicker.py`: Swap Valve's valve-list logic (recent valves, same-system filter, search). Pure Python,
   tested by `checks/sim/test_picker.py` on both engines. Keep Revit and WPF code out of `lib/` modules that tests import.
+- `lib/ci_connect.py`: `connect_elements(doc, nb, nconn, vfree, log)`, the Evolve-style connect (slide a free
+  plug/cap group, or move the rigid chain while attached so Revit stretches the pipe, else disconnect, align,
+  stretch, connect) plus the part helpers it needs (get_connectors, axis_ends, service_type, join...). Revit API
+  code: every model function takes `doc`, nothing keeps a document between runs. Swap Valve imports it (22.3).
 - `checks/check_xaml.py`: inline WPF windows (`NAME_XAML = u"""..."""`) must be well-formed and every handler must exist.
 - Swap Valve build 22 (2026-12-16): no modifier keys needed. Click with valves selected (model or schedule rows) =
   batch, one undo, the new-valve window once per system (cancel = that system's valves skipped), then click mode.
