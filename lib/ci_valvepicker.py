@@ -113,18 +113,21 @@ class Catalog(object):
 
 
 def matches(entry, query):
-    """True when every word of the query is in the name, palette or service (any case)."""
+    """True when every word of the query is in the valve's name or palette (any case).
+    Never the service name: 'Nibco' must find Nibco valves, not every valve of a Nibco service."""
     words = [w for w in _u(query or u"").lower().split() if w]
     if not words:
         return True
-    hay = u" ".join([entry.name, entry.palette, entry.service]).lower()
+    hay = u" ".join([entry.name, entry.palette]).lower()
     return all(w in hay for w in words)
 
 
-def rows(catalog, recent, service_choice, current_system, query=u"", valves_only=True):
+def rows(catalog, recent, service_choice, current_system, query=u"", valves_only=True, search_services=None):
     """What the list shows, top to bottom: [(text, entry or None for a header)].
     recent: list of saved dicts, newest first. service_choice: a service name or ALL_SERVICES.
-    Recent valves show when they are in the same system (all of them with ALL_SERVICES)."""
+    Recent valves show when they are in the same system (all of them with ALL_SERVICES).
+    While something is typed, every service in search_services (the window's service list) is
+    searched too, the chosen one first. Every service gets a header."""
     out = []
     seen = set()
     rec = []
@@ -141,19 +144,9 @@ def rows(catalog, recent, service_choice, current_system, query=u"", valves_only
     if rec:
         out.append((HEADER_RECENT, None))
         for e in rec:
-            out.append((u"{}{}    ({})".format(RECENT_MARK, e.name, e.service), e))
-    if service_choice == ALL_SERVICES:
-        services = list(catalog.services)
-    else:
-        services = [service_choice] if service_choice in catalog.services else []
-    for svc in services:
-        part = [e for e in catalog.entries
-                if e.service == svc and (e.is_valve or not valves_only) and matches(e, query)]
-        if not part:
-            continue
-        part.sort(key=lambda e: (e.name.lower(), e.palette.lower()))
-        if len(services) > 1:
-            out.append((HEADER_SERVICE.format(svc), None))
+            out.append((u"{}{}    ({})".format(RECENT_MARK, e.name, short_name(e.service)), e))
+    for svc, part in service_groups(catalog, service_choice, query, valves_only, search_services):
+        out.append((HEADER_SERVICE.format(short_name(svc)), None))
         for e in part:
             out.append((u"{}    [{}]".format(e.name, e.palette), e))
     # the list control needs unique texts
@@ -164,6 +157,64 @@ def rows(catalog, recent, service_choice, current_system, query=u"", valves_only
         used[text] = n
         final.append((text if n == 1 else u"{}  ({})".format(text, n), e))
     return final
+
+
+def searched_services(catalog, service_choice, query=u"", search_services=None):
+    """The services the list draws from: every service for ALL_SERVICES; the chosen one when
+    nothing is typed; the chosen one first, then the rest of search_services, while typing."""
+    if service_choice == ALL_SERVICES:
+        return list(catalog.services)
+    services = [service_choice] if service_choice in catalog.services else []
+    if _u(query or u"").strip():
+        for svc in search_services or []:
+            if svc != ALL_SERVICES and svc in catalog.services and svc not in services:
+                services.append(svc)
+    return services
+
+
+def service_groups(catalog, service_choice, query=u"", valves_only=True, search_services=None):
+    """[(service, [entries sorted by name])] for the services searched, empty ones left out."""
+    groups = []
+    for svc in searched_services(catalog, service_choice, query, search_services):
+        part = [e for e in catalog.entries
+                if e.service == svc and (e.is_valve or not valves_only) and matches(e, query)]
+        if part:
+            part.sort(key=lambda e: (e.name.lower(), e.palette.lower()))
+            groups.append((svc, part))
+    return groups
+
+
+def count_text(catalog, service_choice, query=u"", valves_only=True, search_services=None):
+    """'7 valves', or '5 of 21 valves' while something is typed (21 = all in the services searched)."""
+    word = u"valves" if valves_only else u"parts"
+    shown = sum(len(p) for _, p in service_groups(catalog, service_choice, query, valves_only, search_services))
+    if not _u(query or u"").strip():
+        return u"{} {}".format(shown, word)
+    services = searched_services(catalog, service_choice, query, search_services)
+    total = sum(1 for e in catalog.entries if e.service in services and (e.is_valve or not valves_only))
+    return u"{} of {} {}".format(shown, total, word)
+
+
+def layout(row_list):
+    """The window's view of rows(): a list of dicts, one per row, same order and length.
+    header: {"kind": "header", "title", "count"}; valve: {"kind": "item", "name", "sub", "entry", "recent"}."""
+    out = []
+    head = None
+    for text, e in row_list:
+        if e is None:
+            if text == HEADER_RECENT:
+                title = u"RECENT"
+            else:
+                title = text.replace(u"── ", u"").replace(u" ──", u"").upper()
+            head = {"kind": "header", "title": title, "count": 0}
+            out.append(head)
+            continue
+        recent = text.startswith(RECENT_MARK)
+        sub = u"{}  ·  {}".format(short_name(e.service), e.palette) if recent else e.palette
+        out.append({"kind": "item", "name": e.name, "sub": sub, "entry": e, "recent": recent})
+        if head is not None:
+            head["count"] += 1
+    return out
 
 
 # ---- recent valves, remembered between sessions -----------------------------------------

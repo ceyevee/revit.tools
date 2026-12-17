@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Tests for lib/ci_valvepicker.py (Swap Valve's valve list logic). Runs on IronPython 2.7 and CPython 3.
 Usage: python checks/sim/test_picker.py   (prints PICKER PASS or the failures)"""
 from __future__ import print_function
@@ -50,12 +51,13 @@ check("valve word", [e.is_valve for e in cat.entries] == [True, True, False, Fal
 check("same system services: own first, then by name, other systems left out",
       cat.same_system_services(HS) == [HS, HB, HP], cat.same_system_services(HS))
 
-# no recent: this service's valves only, sorted, no header
+# no recent: this service's valves only, sorted, under the service's header
 r = vp.rows(cat, [], HS, u"HHWS")
 check("service valves only", [e.name for e in entries(r)] == [
     u"Circuit Setter", u"Milwaukee Bronze 2-Piece Ball Valve UPBA400 (FPT)",
     u"Milwaukee Bronze 2-Piece Ball Valve UPBA450 (CxC)"], texts(r))
-check("no header for one service", all(e is not None for _, e in r), texts(r))
+check("a header for the service, short name", texts(r)[0] == vp.HEADER_SERVICE.format(u"HHWS (CU Soldered Nibco)")
+      and sum(1 for _, e in r if e is None) == 1, texts(r))
 r = vp.rows(cat, [], HS, u"HHWS", valves_only=False)
 check("every part when asked", len(entries(r)) == 5, texts(r))
 check("texts unique", len(set(texts(r))) == len(r), texts(r))
@@ -79,11 +81,49 @@ check("all services: every loaded recent, then every service with headers",
 r = vp.rows(cat, recent, HS, u"HHWS", u"fpt upba")
 check("search: every word must match", [e.name for e in entries(r)] == [
     u"Milwaukee Bronze 2-Piece Ball Valve UPBA400 (FPT)"], texts(r))
-r = vp.rows(cat, recent, HS, u"HHWS", u"PROPRESS")
-check("search: matches service name, any case, recent included",
-      [e.key for e in entries(r)] == [cat.entries[5].key], texts(r))
+r = vp.rows(cat, recent, HS, u"HHWS", u"VIEGA")
+check("search: any case, recent included", [e.key for e in entries(r)] == [cat.entries[5].key], texts(r))
+r = vp.rows(cat, [], HS, u"HHWS", u"nibco")
+check("search never matches the service name (every valve of a Nibco service is not a Nibco valve)", r == [], texts(r))
 r = vp.rows(cat, recent, HS, u"HHWS", u"nothing like this")
 check("search: no match, empty list", r == [], texts(r))
+
+# search across the window's services (Chris 2026-12-17: 'Nibco' = Nibco valves, any service of the system)
+NB = vp.Catalog([
+    E(HS, u"Valves", u"Apollo 77-200 Ball Valve", 2, 0),
+    E(HS, u"Valves", u"Nibco T-585-70 Ball Valve", 2, 1),
+    E(HS, u"Valves", u"Nibco S-585-70 Ball Valve", 2, 2),
+    E(HP, u"Valves", u"Nibco PC-585-70 Ball Valve (Press)", 2, 0),
+    E(HP, u"Valves", u"Viega No.2973 Ball Valve (PxP)", 2, 1),
+    E(HB, u"Valves", u"LD-2000 Butterfly Valve", 2, 0),
+    E(HR, u"Valves", u"Nibco T-585-70 Ball Valve", 2, 0),
+])
+choices = NB.same_system_services(HS)
+r = vp.rows(NB, [], HS, u"HHWS", u"nibco", search_services=choices + [vp.ALL_SERVICES])
+check("typing searches every service in the list, own service first, other systems left out",
+      [(e.service, e.name) for e in entries(r)] == [
+          (HS, u"Nibco S-585-70 Ball Valve"), (HS, u"Nibco T-585-70 Ball Valve"),
+          (HP, u"Nibco PC-585-70 Ball Valve (Press)")], texts(r))
+check("each searched service has its own header, empty ones left out",
+      [t for t, e in r if e is None] == [vp.HEADER_SERVICE.format(vp.short_name(HS)),
+                                          vp.HEADER_SERVICE.format(vp.short_name(HP))], texts(r))
+r = vp.rows(NB, [], HP, u"HHWS", u"nibco", search_services=choices)
+check("the service picked in the dropdown comes first while typing",
+      [e.service for e in entries(r)] == [HP, HS, HS], texts(r))
+r = vp.rows(NB, [], HS, u"HHWS", u"  ", search_services=choices)
+check("nothing typed: only the picked service", set(e.service for e in entries(r)) == set([HS]), texts(r))
+check("count with nothing typed", vp.count_text(NB, HS, u"", True, choices) == u"3 valves",
+      vp.count_text(NB, HS, u"", True, choices))
+check("count while typing", vp.count_text(NB, HS, u"nibco", True, choices) == u"3 of 6 valves",
+      vp.count_text(NB, HS, u"nibco", True, choices))
+rec2 = vp.add_recent([], NB.entries[3])
+lay = vp.layout(vp.rows(NB, rec2, HS, u"HHWS", u"", search_services=choices))
+check("layout: headers with counts, recent rows show their service",
+      [(x["kind"], x.get("title"), x.get("count")) for x in lay if x["kind"] == "header"] ==
+      [("header", u"RECENT", 1), ("header", u"HHWS (CU SOLDERED NIBCO)", 3)] and
+      lay[1]["recent"] and lay[1]["sub"] == u"HHWS (CU Viega ProPress)  ·  Valves" and
+      lay[3]["sub"] == u"Valves" and lay[3]["entry"] is not None,
+      [(x["kind"], x.get("title") or x.get("sub"), x.get("count")) for x in lay])
 
 # add_recent: dedupe, move to front, limit
 rr = []
