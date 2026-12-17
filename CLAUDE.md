@@ -55,6 +55,11 @@ The repo root IS the extension folder: pyRevit clones it into
   (non-modal, movable) lists each with output.linkify (click = select + zoom). Test hook: `__ci_test__`
   fail_other_side ids -> cx.test_fail_joins(2) (every join after the first fails); results in r["open"] and
   T["problem_list"]. Test 9 adds the "open" case (2 valves, 1st refused, 2nd still swapped). Sim: quick 18, full 76.
+- Swap Valve build 22.5 (2026-12-17, from Revit run 8: 22.4 got 7/18): ConnectAndCouple returns FALSE when the
+  service puts nothing between two fittings (cap screw set to lug/flange valve, threaded plug or reducing coupling
+  to a valve). join() then connects directly with ConnectTo, but only if the ends already sit on each other
+  (mates_directly: same point, facing, same size); otherwise left open. fabsim's ConnectAndCouple models that
+  refusal (empty chain between two non-straight parts = False); without the fix the sim gets 5/18.
 - `checks/check_xaml.py`: inline WPF windows (`NAME_XAML = u"""..."""`) must be well-formed and every handler must exist.
 - Swap Valve build 22 (2026-12-16): no modifier keys needed. Click with valves selected (model or schedule rows) =
   batch, one undo, the new-valve window once per system (cancel = that system's valves skipped), then click mode.

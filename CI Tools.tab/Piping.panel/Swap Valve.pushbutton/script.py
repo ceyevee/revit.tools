@@ -23,7 +23,7 @@ from ci_connect import (JOINT_PARAM, SERVICE_TYPE_RULES, MAX_JOINT_CHAIN, LATERA
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Swap Valve"
-BUILD = "build 22.4 (a connect Revit refuses is left open and listed with zoom links; ConnectAndCouple only)"
+BUILD = "build 22.5 (parts that already sit on each other connect directly when Revit adds nothing between)"
 ABBR_PARAM = "eM_Service Abbreviation"   # the system, exactly (e.g. "CHWR")
 SIZE_TOL_FT = 0.002               # diameters closer than this (feet) count as the same size
 VALVE_WORD = "valve"              # a part/button with this word in its description or palette is a valve
