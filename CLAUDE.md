@@ -60,6 +60,10 @@ The repo root IS the extension folder: pyRevit clones it into
   to a valve). join() then connects directly with ConnectTo, but only if the ends already sit on each other
   (mates_directly: same point, facing, same size); otherwise left open. fabsim's ConnectAndCouple models that
   refusal (empty chain between two non-straight parts = False); without the fix the sim gets 5/18.
+- ML233E 1/32" gap (runs 7, 9): replacing a valve with a lug valve, Revit's ConnectAndCouple adds the bolt-up and
+  pushes the adapter + solder joint out 0.032 in without stretching the pipe; all still connected. Chris: "if it's
+  all connected, it's done" - no tool change. Test 10: a connected gap up to 1/16 in is a note, not a failure.
+  fabsim reproduces it (ML233E in CU Soldered, 604 adapter MPT end, rule (14,9), push without stretch).
 - `checks/check_xaml.py`: inline WPF windows (`NAME_XAML = u"""..."""`) must be well-formed and every handler must exist.
 - Swap Valve build 22 (2026-12-16): no modifier keys needed. Click with valves selected (model or schedule rows) =
   batch, one undo, the new-valve window once per system (cancel = that system's valves skipped), then click mode.

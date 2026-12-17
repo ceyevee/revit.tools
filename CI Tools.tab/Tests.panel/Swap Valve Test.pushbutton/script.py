@@ -15,7 +15,7 @@ from System.Collections.Generic import List
 from pyrevit import revit, DB, forms, script
 
 TITLE = "Swap Valve Test"
-TEST_BUILD = "test 9"
+TEST_BUILD = "test 10"
 
 # ---- What to test -----------------------------------------------------------
 # Services in Chris's config (names as Revit lists them). Missing ones are reported and skipped.
@@ -58,6 +58,9 @@ NOT_REDUCER = ["tee", "elbow", "ell", "wye", "closet", " 90", " 45", "bush", "ec
 MAX_VALVE_PROBES = 150          # buttons tried per service and size when looking for valves
 SIZE_TOL_FT = 0.002
 GAP_TOL_FT = 0.002
+# A gap up to this, between two parts Revit reports connected, is a note, not a failure (Chris, 2026-12-17:
+# "if it's all connected, it's done"). Seen: 0.032 in where Revit adds a lug bolt-up (runs 7 and 9).
+CONNECTED_GAP_NOTE_FT = (1.0 / 16.0) / 12.0
 SWAP_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
                            "Piping.panel", "Swap Valve.pushbutton", "script.py")
 JOINT_TYPES = ["joint", "coupling", "weld"]
@@ -881,8 +884,11 @@ def common_checks(C, new, stop_ids, max_id, pmi, res):
     net = reachable(new)
 
     def c_gaps():
+        # gap_where only looks at pairs Revit reports connected
         worst, where = gap_where([e.Id for e in net.values()])
-        return worst <= GAP_TOL_FT, u"largest {} in{}".format(inch(worst), u" " + where if where else u"")
+        note = u" (connected; noted, under 1/16 in)" if GAP_TOL_FT < worst <= CONNECTED_GAP_NOTE_FT else u""
+        return worst <= CONNECTED_GAP_NOTE_FT, u"largest {} in{}{}".format(
+            inch(worst), u" " + where if where else u"", note)
     C.safe("no gaps at any connection", c_gaps)
 
     def c_strays():

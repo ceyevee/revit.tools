@@ -294,7 +294,10 @@ class FabricationPart(object):
         if abs(a.Radius - b.Radius) > 1e-4:
             raise Exception("sim: connector sizes differ")
         svc = a.Owner._btn._service
-        chain = svc._chain_between(b._body, a._body)     # listed from b's side
+        # an added part's end is "Matching End" (50) unless its button names the real type
+        ab = a._body if a._body != 50 else getattr(a.Owner._btn, "_mate", 50)
+        bb = b._body if b._body != 50 else getattr(b.Owner._btn, "_mate", 50)
+        chain = svc._chain_between(bb, ab)     # listed from b's side
         if not chain:
             # Revit 2024 (run 8, 2026-12-17): when the service puts nothing between two fittings
             # (cap screw set to a lug/flange valve, threaded plug or reducing coupling to a valve),
@@ -321,7 +324,23 @@ class FabricationPart(object):
             prev = c1
         shift = p.Subtract(a.Origin)
         if shift.GetLength() > 1e-9:
-            ElementTransformUtils.MoveElements(doc, [a.Owner.Id], shift)
+            # Revit 2024 (runs 7 and 9): a's part moves out together with the zero-length joint
+            # behind it; the straight behind that is NOT stretched: it stays connected with a gap.
+            group, todo = [a.Owner], [a.Owner]
+            while todo:
+                e = todo.pop()
+                for c in e._conns:
+                    if c is a:
+                        continue
+                    for o in c.refs:
+                        op = o.Owner
+                        if op in group or isinstance(op.Location, LocationCurve):
+                            continue
+                        if getattr(op, "_btn", None) is not None and op._btn._kind == "joint" and op._btn._len == 0:
+                            group.append(op)
+                            todo.append(op)
+            for e in group:
+                e._translate(shift)
         a.ConnectTo(prev)
         return True
 
@@ -451,6 +470,11 @@ BOLTS = ("150# Cap Screw Set", "bolts", 0.0)
 SOLDER = ("Solder Joint", "joint", 0.0)
 THREAD = ("Copper Thread Joint", "joint", 0.0)
 MALE_ADAPTER = ("604-2 Male Fitting Adapter FtgxMPT", "adapter", 0.1)
+# Revit run 7/9 (2026-12-17): copper pipe > solder joint > 604 Male Adapter CxM (MPT) > thread joint > FPT valve.
+# Swapped to an ML233E lug valve, Revit adds cap screw set > 775 threaded companion flange > thread joint
+# between the adapter's MPT and the lug; that pushes the adapter 0.032 in out and the pipe isn't stretched.
+MALE_ADAPTER_604 = ("604 Male Adapter CxM", "adapter", 0.1, 14)
+COMPANION_775 = ("775 Threaded Companion Flange 150#", "adapter", 0.032 / 12.0)
 COMPANION = ("741 Companion Flange 125#", "adapter", 0.1)
 WELD = ("Butt Weld Joint", "weld", 0.0)
 WELD_NECK = ("150# Raised Face Weld Neck Flange", "adapter", 0.3)
@@ -471,7 +495,8 @@ RULES = {
               (11, 2): [COUPLING_607], (11, 5): [SOLDER], (11, 8): [SOLDER, MALE_ADAPTER, THREAD],
               (11, 9): [COUPLING_607, NIPPLE_45F, BOLTS]},
     "solder": {(5, 14): [SOLDER, FEMALE_ADAPTER, THREAD], (8, 14): [THREAD],
-               (4, 5): [SOLDER], (4, 8): [SOLDER, MALE_ADAPTER, THREAD], (4, 9): [SOLDER, COMPANION, BOLTS],
+               (4, 5): [SOLDER], (4, 8): [SOLDER, MALE_ADAPTER_604, THREAD], (4, 9): [SOLDER, COMPANION, BOLTS],
+               (14, 9): [THREAD, COMPANION_775, BOLTS],
                (4, 3): [SOLDER, COMPANION, BOLTS], (4, 2): [SOLDER, CU_VIC, COUPLING_107N],
                (4, 7): [PP_CUP], (4, 13): [PP_CUP], (12, 9): [WELD, WELD_NECK, BOLTS],
                (12, 5): [WELD, CU_VIC, SOLDER], (12, 2): [WELD, COUPLING_107N]},
@@ -506,9 +531,12 @@ def build_config():
         made = {}
         for key, chain in rules.items():
             btns = []
-            for (pname, kind, length) in chain:
+            for item in chain:
+                pname, kind, length = item[:3]
                 if pname not in made:
                     made[pname] = s.add("Joints", pname, kind, (50, 50), sizes=(), length=length)
+                    if len(item) > 3:
+                        made[pname]._mate = item[3]
                 btns.append(made[pname])
             s._rules[key] = btns
         s.add("Hangers", "Clevis", "hanger", (0, 0))
@@ -517,8 +545,7 @@ def build_config():
     lug = ("LD-2000 Butterfly Valve", (9, 9))
     lug3 = ("Milwaukee Butterfly Valve for Potable Water ML233E (LUG)", (9, 9), "valve3")
     svc("Mechanical Piping: CHWS (CS Grooved Victaulic)", "CHWS", (1, 1),
-        [lug, ("Aquanomix AX2WV Series 2-Way Butterfly Valve", (9, 9)), ("VIC-300 Butterfly Valve Lever Lock", (2, 2)),
-         lug3],
+        [lug, ("Aquanomix AX2WV Series 2-Way Butterfly Valve", (9, 9)), ("VIC-300 Butterfly Valve Lever Lock", (2, 2))],
         RULES["grooved"], ("125# Flanged Cast Iron Concentric Reducer", (50, 1)))
     svc("Mechanical Piping: CHWS (CU Victaulic)", "CHWS", (11, 11),
         [("Milwaukee Bronze 2-Piece Ball Valve UPBA450 (CxC)", (5, 5)),
@@ -531,7 +558,7 @@ def build_config():
         svc("%s: %s (CU Soldered Nibco)" % (grp, sys_), sys_, (4, 4),
             [("Milwaukee Bronze 2-Piece Ball Valve UPBA450 (CxC)", (5, 5)),
              ("Milwaukee Bronze 2-Piece Ball Valve BA-450 (CxC)", (5, 5)),
-             ("Milwaukee Bronze 2-Piece Ball Valve UPBA400 (FPT)", (8, 8)), lug],
+             ("Milwaukee Bronze 2-Piece Ball Valve UPBA400 (FPT)", (8, 8)), lug, lug3],
             RULES["solder"], ("600 Reducing Coupling CxC", (50, 4)))
         svc("%s: %s (CU Viega ProPress)" % (grp, sys_), sys_, (6, 6),
             [("RWV 5020AB VALVE", (7, 7)), ("Viega No.2973 Ball Valve (PxP)", (13, 13)),
