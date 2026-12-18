@@ -27,5 +27,8 @@ jobs:
           path: checks/.api
           key: revit-api-${{ hashFiles('checks/revit-versions.txt', 'checks/PyCheck/Program.cs') }}
 
+      - name: Install pyflakes
+        run: python -m pip install pyflakes
+
       - name: Run checks
         run: checks/run_all.sh checks/.api

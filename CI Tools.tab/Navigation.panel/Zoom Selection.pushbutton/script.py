@@ -3,7 +3,8 @@ __title__ = "Zoom\nSelection"
 __doc__ = ("Zooms the active view to the selected element(s). If some or all of "
            "them are not visible in the view, offers to open a Selection Box view.")
 
-from pyrevit import revit, DB, UI, forms, script, HOST_APP
+from pyrevit import revit, DB, UI, script, HOST_APP
+import ci_ui
 
 # ---- Settings ---------------------------------------------------------------
 MARGIN = 0.15       # extra space around the selection, as a fraction of its size
@@ -14,6 +15,7 @@ TITLE = "Zoom Selection"
 uidoc = revit.uidoc
 doc = revit.doc
 view = doc.ActiveView
+ui = ci_ui.UI(TITLE)
 
 
 def id_value(eid):
@@ -42,15 +44,14 @@ def open_selection_box():
     if cmd_id is not None and uiapp.CanPostCommand(cmd_id):
         uiapp.PostCommand(cmd_id)
     else:
-        forms.alert("Revit can't run Selection Box right now.\n\n"
-                    "Your selection is unchanged, so you can use Modify > Selection Box manually.",
-                    title=TITLE)
+        ui.message("Revit can't run Selection Box right now",
+                   "Your selection is unchanged, so you can use Modify > Selection Box by hand.", kind="warn")
 
 
 def zoom_to(elements):
     uiview = get_uiview()
     if uiview is None:
-        forms.alert("Couldn't find the active view window.", title=TITLE)
+        ui.message("Couldn't find the active view window", kind="err")
         return
 
     right = view.RightDirection
@@ -72,7 +73,7 @@ def zoom_to(elements):
                     vs.append(p.DotProduct(up))
 
     if not us:
-        forms.alert("The selected elements have no geometry to zoom to.", title=TITLE)
+        ui.message("The selected elements have no geometry to zoom to", kind="warn")
         return
 
     def pad(lo, hi):
@@ -94,12 +95,11 @@ def zoom_to(elements):
 
 # ---- Main -------------------------------------------------------------------
 if isinstance(view, (DB.ViewSchedule, DB.ViewSheet)):
-    forms.alert("Zoom Selection works in model views, not schedules or sheets.",
-                title=TITLE, exitscript=True)
+    ui.stop("Zoom Selection works in model views", "Not in schedules or sheets.")
 
 selected_ids = list(uidoc.Selection.GetElementIds())
 if not selected_ids:
-    forms.alert("Select one or more elements first.", title=TITLE, exitscript=True)
+    ui.stop("Select one or more elements first")
 
 elements = [doc.GetElement(i) for i in selected_ids]
 elements = [e for e in elements if e is not None]
@@ -113,19 +113,20 @@ hidden_count = len(elements) - len(visible)
 if hidden_count == 0:
     zoom_to(visible)
 else:
+    BOX = "Open Selection Box view"
+    VISIBLE = "Zoom to the {} visible".format(len(visible))
+    box_hint = "3D view cropped to all {} selected".format(len(elements))
     if visible:
-        msg = "{} of {} selected elements are not visible in this view.".format(
-            hidden_count, len(elements))
-        options = ["Open Selection Box view", "Zoom to visible only"]
+        msg = "{} of {} selected aren't visible here".format(hidden_count, len(elements))
+        options = [(VISIBLE, "Stay in this view"), (BOX, box_hint)]
     else:
-        msg = "None of the {} selected element(s) are visible in this view.".format(
-            len(elements))
-        options = ["Open Selection Box view"]
+        msg = "None of the {} selected are visible here".format(len(elements))
+        options = [(BOX, box_hint)]
 
-    choice = forms.alert(msg, title=TITLE, options=options, cancel=True)
+    choice = ui.choice(msg, options, kind="warn")
 
-    if choice == "Open Selection Box view":
+    if choice == BOX:
         open_selection_box()
-    elif choice == "Zoom to visible only":
+    elif choice == VISIBLE:
         zoom_to(visible)
     # anything else = cancelled

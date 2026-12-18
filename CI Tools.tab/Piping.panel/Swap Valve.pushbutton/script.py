@@ -6,6 +6,8 @@ __doc__ = ("Click it. With valves selected (in the model or as schedule rows) th
            "tags, and connects both sides (a valve with nothing connected is swapped in place). "
            "Keep clicking valves; Esc stops.")
 
+__persistentengine__ = True     # pyRevit: keep the engine for the toasts and the "Check these" window
+
 from System.Collections.Generic import List
 import math
 import os
@@ -15,6 +17,7 @@ from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 from pyrevit import revit, DB, forms, script
 from pyrevit.framework import Windows, Controls, Media
 import ci_valvepicker as vp
+import ci_ui
 import ci_connect as cx
 from ci_connect import (JOINT_PARAM, SERVICE_TYPE_RULES, MAX_JOINT_CHAIN, LATERAL_TOL_FT, MAX_CHAIN,
                         id_value, get_connectors, diameter, inches, describe, get_element,
@@ -23,7 +26,7 @@ from ci_connect import (JOINT_PARAM, SERVICE_TYPE_RULES, MAX_JOINT_CHAIN, LATERA
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Swap Valve"
-BUILD = "build 22.5 (parts that already sit on each other connect directly when Revit adds nothing between)"
+BUILD = "build 22.6 (new CI Tools windows: toasts, click-mode bar, Check these list)"
 ABBR_PARAM = "eM_Service Abbreviation"   # the system, exactly (e.g. "CHWR")
 SIZE_TOL_FT = 0.002               # diameters closer than this (feet) count as the same size
 VALVE_WORD = "valve"              # a part/button with this word in its description or palette is a valve
@@ -41,6 +44,8 @@ doc = revit.doc
 # The "Swap Valve Test" button runs this script with __ci_test__ set, to answer the prompts itself.
 # In normal use it is None and every prompt shows as usual.
 _T = globals().get("__ci_test__")
+ui = ci_ui.UI(TITLE, build=BUILD)     # every message, toast and list window (lib/ci_ui.py)
+last_report = {"path": None}           # the report written this run, for the Open report button
 
 
 def ui_alert(msg, exitscript=False):
@@ -49,7 +54,9 @@ def ui_alert(msg, exitscript=False):
         if exitscript:
             raise SystemExit(msg)
         return
-    forms.alert(msg, title=TITLE, exitscript=exitscript)
+    if exitscript:
+        ui.stop(msg)
+    ui.message(msg)
 
 
 def ui_select(items, **kwargs):
@@ -787,7 +794,7 @@ PICKER_XAML = u"""
         Background="#F5F6F8" Foreground="#1D2330"
         WindowStartupLocation="CenterScreen" ShowInTaskbar="False">
   <Window.Resources>
-    <SolidColorBrush x:Key="Blue" Color="#1E88E5"/>
+    <SolidColorBrush x:Key="Blue" Color="#1F74C8"/>
     <SolidColorBrush x:Key="Muted" Color="#6B7585"/>
     <SolidColorBrush x:Key="Line" Color="#E4E7EC"/>
     <Style x:Key="Chip" TargetType="Border">
@@ -831,7 +838,7 @@ PICKER_XAML = u"""
             </StackPanel>
             <ControlTemplate.Triggers>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="track" Property="Background" Value="#1E88E5"/>
+                <Setter TargetName="track" Property="Background" Value="#1F74C8"/>
                 <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
                 <Setter TargetName="knob" Property="Margin" Value="0,0,3,0"/>
               </Trigger>
@@ -857,7 +864,7 @@ PICKER_XAML = u"""
               </Trigger>
               <Trigger Property="IsSelected" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="#E8F2FD"/>
-                <Setter TargetName="bd" Property="BorderBrush" Value="#1E88E5"/>
+                <Setter TargetName="bd" Property="BorderBrush" Value="#1F74C8"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -1046,7 +1053,7 @@ class PickerWindow(forms.WPFWindow):
         dot = Controls.Border()
         dot.Width = dot.Height = 30
         dot.CornerRadius = Windows.CornerRadius(15)
-        dot.Background = self._brush("#1E88E5" if row["recent"] else "#EEF1F5")
+        dot.Background = self._brush("#1F74C8" if row["recent"] else "#EEF1F5")
         dot.Margin = Windows.Thickness(0, 0, 14, 0)
         dot.VerticalAlignment = Windows.VerticalAlignment.Center
         mark = Controls.TextBlock()
@@ -1076,7 +1083,7 @@ class PickerWindow(forms.WPFWindow):
         # 'Enter' badge on the highlighted row
         badge = Controls.Border()
         badge.CornerRadius = Windows.CornerRadius(5)
-        badge.Background = self._brush("#1E88E5")
+        badge.Background = self._brush("#1F74C8")
         badge.Padding = Windows.Thickness(9, 2, 9, 3)
         badge.VerticalAlignment = Windows.VerticalAlignment.Center
         bt = Controls.TextBlock()
@@ -1203,8 +1210,8 @@ def choose_entry(valve_list, recent, service, info, system):
         return w.chosen, "window"
     except Exception as ex:
         try:
-            forms.toast("The new valve window didn't open ({}); showing the plain list.".format(
-                first_line(ex)), title=TITLE)
+            ui.toast(u"The new valve window didn't open", u"{}. Showing the plain list.".format(
+                first_line(ex)), kind="warn")
         except Exception:
             pass
     return classic_pick(cat, choices[0] if choices else None), "list"
@@ -1495,6 +1502,7 @@ def report_for(rs, sk):
             except Exception:
                 pass
     rp = write_report(rs, sk, modes)
+    last_report["path"] = rp or last_report["path"]
     return "\n\nReport saved (send it to Claude if something is off):\n" + rp if rp else ""
 
 
@@ -1513,25 +1521,32 @@ def problem_lines(rs, sk, link):
     return out
 
 
+def problem_rows(rs, sk):
+    """The same items as problem_lines, as rows of the "Check these" window (lib/ci_ui.py)."""
+    rows = []
+    for r in rs:
+        for p in r.get("open") or []:
+            rows.append({"kind": "err", "badge": u"Left open", "title": _u(p["what"]),
+                         "detail": u"{} New valve id {}.".format(_u(p["why"]), r.get("new_id")),
+                         "ids": [n for n in (p["ids"] or [r.get("new_id")]) if n is not None]})
+    for x in sk:
+        here = get_element(doc, x["old_id"]) is not None
+        rows.append({"kind": "warn", "badge": u"Not swapped", "title": _u(x["old"]),
+                     "detail": u"{} Id {}.{}".format(_u(x["reason"]), x["old_id"], u"" if here else u" (gone)"),
+                     "ids": [x["old_id"]] if here else []})
+    return rows
+
+
 def show_problem_list(rs, sk):
-    """At the end of the run: a pyRevit output window (stays open, can be moved, doesn't block
-    Revit) listing what needs a look, each with a link that selects and zooms to the parts."""
+    """At the end of the run: the "Check these" window (stays open, can be moved, doesn't block
+    Revit) listing what needs a look; clicking a row selects and zooms to those parts."""
     if _T is not None:
         _T["problem_list"] = problem_lines(rs, sk, lambda ids: u"[link {}]".format(ids))
         return
     try:
-        output = script.get_output()
-
-        def link(ids):
-            return output.linkify([DB.ElementId(n) for n in ids if n is not None], title=u"select and zoom")
-        lines = problem_lines(rs, sk, link)
-        if not lines:
-            return
-        output.set_title(u"{}: check these".format(TITLE))
-        output.print_md(u"### {}: {} item(s) to check".format(TITLE, len(lines)))
-        output.print_md(u"Click a link to select those parts and zoom to them. Close this window when done.")
-        for line in lines:
-            output.print_md(line)
+        rows = problem_rows(rs, sk)
+        if rows:
+            ui.check_list(u"{} item(s) to check".format(len(rows)), rows, report=last_report["path"])
     except Exception as ex:
         show(u"Couldn't open the list of things to check ({}). See the report.".format(first_line(ex)), False)
 
@@ -1543,12 +1558,13 @@ def show(msg, quiet):
         _T.setdefault("shown_quiet", []).append(bool(quiet))
         return
     if quiet:
-        try:
-            forms.toast(msg, title=TITLE)
-            return
-        except Exception:
-            pass
-    forms.alert(msg + "\n\n[" + BUILD + "]", title=TITLE)
+        ui.toast(msg, kind="ok")
+        return
+    if last_report["path"] and last_report["path"] in msg:
+        if ui.message(msg, kind="warn", buttons=[u"Open report", u"OK"]) == u"Open report":
+            ui.open_path(last_report["path"])
+        return
+    ui.message(msg, kind="warn")
 
 
 # ---- 1. The selected valves -----------------------------------------------------------------
@@ -1631,24 +1647,45 @@ def pick_next():
         return None     # Esc, or the pick was interrupted
 
 
+def swap_toast(rec):
+    """A toast after each clicked swap (closes itself; a connection left open stays until clicked)."""
+    name = _u(rec.get("new_name") or u"")
+    if rec.get("open"):
+        ui.toast(u"Swapped, but a side was left open", name + u"\nIt's listed when you finish (Esc).", kind="err")
+    elif rec["notes"] or rec["pmi_failed"]:
+        ui.toast(u"Swapped (with notes)", name + u"\nThe notes are in the report when you finish.", kind="ok")
+    else:
+        ui.toast(u"Swapped", name, kind="ok")
+
+
 n_res, n_skip = len(results), len(skipped)
 looped = 0
 if not SCHEDULE:
-    while True:
-        nxt = pick_next()
-        if nxt is None:
-            break
-        sysname = system_key(nxt)
-        if entry_for([nxt], sysname, False) is None:
-            continue                    # window cancelled: click another valve, or Esc
-        looped += 1
-        rec = swap_and_record(nxt)      # automatic: auto side, matched rotation; own undo step
-        if rec["status"] == "skipped":
-            show(u"Not swapped: {}\n{}".format(rec["old"], rec["reason"]), quiet=False)
-        try:
-            uidoc.RefreshActiveView()
-        except Exception:
-            pass
+    bar = ui.click_bar(u"Click a valve") if _T is None else None
+    try:
+        while True:
+            nxt = pick_next()
+            if nxt is None:
+                break
+            sysname = system_key(nxt)
+            if entry_for([nxt], sysname, False) is None:
+                continue                    # window cancelled: click another valve, or Esc
+            looped += 1
+            rec = swap_and_record(nxt)      # automatic: auto side, matched rotation; own undo step
+            if rec["status"] == "skipped":
+                show(u"Not swapped: {}\n{}".format(rec["old"], rec["reason"]), quiet=False)
+            elif _T is None:
+                swap_toast(rec)
+            if bar is not None:
+                bar.update(len([r for r in results[n_res:] if r["status"] == "swapped"]),
+                           _u(rec.get("new_name") or u"") if rec["status"] == "swapped" else None)
+            try:
+                uidoc.RefreshActiveView()
+            except Exception:
+                pass
+    finally:
+        if bar is not None:
+            bar.close()
     if looped:
         r2, s2 = results[n_res:], skipped[n_skip:]
         show(summary(r2, s2, 0, True) + report_for(r2, s2), quiet=not has_trouble(r2, s2))

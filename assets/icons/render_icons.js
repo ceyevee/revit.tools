@@ -3,7 +3,7 @@
 const path = require('path');
 const fs = require('fs');
 const {chromium} = require('playwright');
-const ids = ['grooved', 'weld', 'zoom', 'swap', 'assy', 'neigh', 'dev', 'test', 'inv', 'snap'];
+const ids = ['grooved', 'weld', 'zoom', 'swap', 'assy', 'neigh', 'dev', 'test', 'inv', 'snap', 'uiprev'];
 (async () => {
   const out = process.argv[2] || '/tmp/ci-icons';
   fs.mkdirSync(out, {recursive: true});

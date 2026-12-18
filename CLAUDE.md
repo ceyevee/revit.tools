@@ -31,14 +31,14 @@ The repo root IS the extension folder: pyRevit clones it into
 ## Layout
 - `CI Tools.tab/<Panel>.panel/<Button>.pushbutton/script.py` (+ `bundle.yaml`, `icon.png` 96x96).
 - Ribbon (cleanup 2026-12-18, Chris picked layout A): panels Connector (Grooved, Weld), Navigation (Zoom Selection),
-  Piping (Swap Valve), Select (Assemblies, Neighbors), Dev (one `Dev.pulldown`: Swap Valve Test, Inventory, Snapshot).
+  Piping (Swap Valve), Select (Assemblies, Neighbors), Dev (one `Dev.pulldown`: Swap Valve Test, Inventory, Snapshot, UI Preview).
   The tab's `bundle.yaml` layout sets panel order and the pulldown's sets its order. A layout HIDES any child it
   doesn't list: add every new panel/button to the layout of its container. `checks/check_ribbon.py` enforces this,
   plus a title and a 96x96 icon on every button. Dev tools go in the Dev pulldown, never on a work panel.
 - Icons: flat pyRevit style, gray #3a3f45 line art + one blue #1f74c8 accent; dev tools use orange #e07b24 (green
   check for tests). Source SVGs in `assets/icons/icon-source.html`; render with `node assets/icons/render_icons.js <out>`
   (96x96 transparent PNGs; ids map: assy=Assemblies, neigh=Neighbors, inv=Inventory, snap=Snapshot,
-  test=Swap Valve Test), then copy each to its button's icon.png.
+  test=Swap Valve Test, uiprev=UI Preview), then copy each to its button's icon.png.
 - `archive/`: retired buttons (Pin Ends, Place Valve, Finish Swap) + README with reusable functions. Not loaded by
   pyRevit. Never delete a tool: move it here. Check archive/ and lib/ before building anything new.
 - `checks/`: cloud checks. `PyCheck` (C#) compiles scripts with IronPython 2.7.12 and dumps Revit API names
@@ -75,7 +75,22 @@ The repo root IS the extension folder: pyRevit clones it into
   pushes the adapter + solder joint out 0.032 in without stretching the pipe; all still connected. Chris: "if it's
   all connected, it's done" - no tool change. Test 10: a connected gap up to 1/16 in is a note, not a failure.
   fabsim reproduces it (ML233E in CU Soldered, 604 adapter MPT end, rule (14,9), push without stretch).
-- `checks/check_xaml.py`: inline WPF windows (`NAME_XAML = u"""..."""`) must be well-formed and every handler must exist.
+- `checks/check_xaml.py`: inline WPF windows (`NAME_XAML = u"""..."""`) must be well-formed, every handler must exist,
+  and every control name / style key the code looks up (`c("x")`, `FindName("x")`, `FindResource("x")`) must exist.
+  `checks/check_names.py` (pyflakes) fails on undefined names anywhere, including Revit-only branches.
+- Windows (2026-12-18, Chris approved mockup v1, /mnt/project-files/ci-tools/ui-mockups/windows/): EVERY tool window
+  goes through `lib/ci_ui.py` (`ui = ci_ui.UI(title, build=..., dev=...)`): message / stop (OK box, colored icon,
+  bold first line, build in the gray footer), choice (big option buttons with hints), pick (searchable list), ask_text,
+  toast (our own, bottom right of Revit: done closes in 4 s, warn/err stay until clicked), click_bar (floating bar at
+  the top of the view in click mode: count, last, Esc/Done; Done presses Esc), check_list (our own modeless "Check
+  these" window: badges, row click = select + zoom via ExternalEvent, Open report). Never call forms.alert/toast
+  directly in a tool. Each call falls back to the plain pyRevit window if ours fails (reasons in ui.errors).
+  Blue #1F74C8 (ribbon blue) everywhere, Dev tools orange. Pure logic in `lib/ci_ui_text.py`; ci_ui loads WPF/Revit
+  lazily so `checks/sim/test_ui.py` drives it with stand-in controls on both engines. A script that shows a toast,
+  the bar or a check list sets `__persistentengine__ = True` (pyRevit's rule for modeless windows/event handlers).
+  Dev > UI Preview shows every window with sample text (nothing changes in the model).
+- Swap Valve build 22.6: same logic as 22.5, new windows: a toast per clicked swap, the click-mode bar, Check these
+  window instead of the pyRevit output window (test hooks and `_T` results unchanged).
 - Swap Valve build 22 (2026-12-16): no modifier keys needed. Click with valves selected (model or schedule rows) =
   batch, one undo, the new-valve window once per system (cancel = that system's valves skipped), then click mode.
   Click with nothing selected = straight into click mode. Click mode: click valves (any system; a new system opens

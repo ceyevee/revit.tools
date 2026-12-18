@@ -7,7 +7,8 @@ __doc__ = ("Records the selected parts and the parts connected to them (ids, len
 import os
 import datetime
 from System.Collections.Generic import List
-from pyrevit import revit, DB, forms, script
+from pyrevit import revit, DB, script
+import ci_ui
 
 TITLE = "Snapshot"
 JOINT_PARAM = "eM_Service Type"
@@ -17,6 +18,7 @@ MAX_ELEMENTS = 60
 uidoc = revit.uidoc
 doc = revit.doc
 output = script.get_output()
+ui = ci_ui.UI(TITLE, dev=True)
 
 
 def id_value(eid):
@@ -162,11 +164,10 @@ def describe(el):
 sel = [doc.GetElement(i) for i in uidoc.Selection.GetElementIds()]
 sel = [e for e in sel if e is not None]
 if not sel:
-    forms.alert("Select the parts you want to record first (for example the valve and "
-                "its neighbors), then click Snapshot.", title=TITLE, exitscript=True)
+    ui.stop("Select the parts to record first",
+            "For example the valve and its neighbors, then click Snapshot.")
 
-label = forms.ask_for_string(default="before", prompt="Name for this snapshot (e.g. before, after threaded):",
-                             title=TITLE)
+label = ui.ask_text("Name this snapshot", "e.g. before, after threaded", default="before", button="Save")
 if not label:
     script.exit()
 
@@ -217,5 +218,6 @@ finally:
 output.print_md("### Snapshot saved")
 output.print_md("`{}`".format(path))
 output.print_md("{} parts recorded.".format(len(order)))
-forms.alert("Saved {} parts to:\n{}\n\nSend me the before and after files.".format(len(order), path),
-            title=TITLE)
+if ui.message("Saved {} parts".format(len(order)), "{}\n\nSend me the before and after files.".format(path),
+              kind="ok", buttons=["Open folder", "OK"]) == "Open folder":
+    ui.open_path(os.path.dirname(path))
