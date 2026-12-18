@@ -85,9 +85,11 @@ def matches(query, *texts):
     return all(w in hay for w in words)
 
 
-def filter_items(entries, query):
-    """entries: [(label, hint, item)] -> the ones whose label or hint matches the query."""
-    return [e for e in entries if matches(query, e[0], e[1])]
+def filter_items(entries, query, hints=False):
+    """entries: [(label, hint, item)] -> the ones whose label matches the query. The gray hint line
+    (often the service) is searched only with hints=True: "nibco" finds Nibco valves, not every valve
+    in a "... Nibco" service."""
+    return [e for e in entries if matches(query, e[0], e[1] if hints else u"")]
 
 
 def bar_parts(prompt, count, last):
@@ -98,7 +100,7 @@ def bar_parts(prompt, count, last):
 
 
 def check_rows(rows):
-    """Cleans the rows of a "Check these" list. Each row: kind ('err' or 'warn'), badge (short caps
+    """Cleans the rows of a "Check These" list. Each row: kind ('err' or 'warn'), badge (short caps
     text), title, detail, ids (element ids, ints)."""
     out = []
     for r in rows or []:
@@ -126,7 +128,7 @@ def check_chips(rows):
 
 
 def check_lines(rows, link):
-    """The plain fallback of a "Check these" list: one markdown line per row; link(ids) makes a
+    """The plain fallback of a "Check These" list: one markdown line per row; link(ids) makes a
     clickable select-and-zoom link."""
     out = []
     for r in rows:

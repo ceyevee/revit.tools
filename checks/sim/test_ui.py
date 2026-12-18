@@ -40,6 +40,8 @@ check("match hint", ut.matches(u"steel", u"Weld (ID 12)", u"Carbon Steel"))
 check("match empty", ut.matches(u"", u"x"))
 ents = [(u"Weld (ID 12)", u"Butt weld", 12), (u"Weld Socket (ID 31)", u"Socket weld", 31)]
 check("filter", [e[2] for e in ut.filter_items(ents, u"socket")] == [31])
+check("filter skips hints", ut.filter_items(ents, u"butt") == [])
+check("filter hints on request", [e[2] for e in ut.filter_items(ents, u"butt", hints=True)] == [12])
 check("bar empty", ut.bar_parts(u"Click a valve", 0, None) == (u"Click a valve", u"", u""))
 check("bar count", ut.bar_parts(u"Click", 3, u"Nibco")[1:] == (u"3", u"swapped \u00b7 last: Nibco"))
 rows = ut.check_rows([{"kind": "err", "badge": "left open", "title": "A", "ids": [5, None]},
@@ -358,6 +360,19 @@ W = FakeW(search_nibco)
 use(W)
 check("pick search", ui.pick(u"Pick", items, button=u"Place") == u"Nibco ball")
 check("pick count", W.windows[-1].FindName("count_text").Text == u"1 of 11")
+svc = [(u"Valve {}".format(i), u"CHWR (CU Soldered Nibco)") for i in range(8)] + [(u"Nibco T-585", u"CHWR")]
+
+
+def search_svc(w):
+    w.FindName("search").Text = u"nibco"
+    w.FindName("search").TextChanged.fire(None, None)
+    check("pick ignores the service line", w.FindName("count_text").Text == u"1 of 9", w.FindName("count_text").Text)
+    click(w, u"OK")
+
+
+W = FakeW(search_svc)
+use(W)
+check("pick name only", ui.pick(u"Pick", svc, label=lambda v: v[0], hint=lambda v: v[1]) == svc[-1])
 
 
 def arrow_down(w):
@@ -460,7 +475,7 @@ ok = ui.check_list(u"2 items to check", [{"kind": "err", "badge": "Left open", "
                    report=u"C:\\Users\\me\\Documents\\CI Tools Snapshots\\SwapValve 1.txt")
 cw = W.windows[-1]
 check("check list shown", ok and cw.shown == 1 and not cw.closed, ui.errors)
-check("check title", cw.FindName("c_title").Text == u"Swap Valve: check these")
+check("check title", cw.FindName("c_title").Text == u"Swap Valve: Check These")
 check("check footer", cw.FindName("c_build").Text == u"build 22.6 \u00b7 report: SwapValve 1.txt",
       cw.FindName("c_build").Text)
 check("check chips", [ch.Child.Text for ch in cw.FindName("c_chips").Children] == [u"1 left open", u"1 not swapped"])

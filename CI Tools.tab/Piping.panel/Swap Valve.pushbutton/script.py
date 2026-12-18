@@ -6,7 +6,7 @@ __doc__ = ("Click it. With valves selected (in the model or as schedule rows) th
            "tags, and connects both sides (a valve with nothing connected is swapped in place). "
            "Keep clicking valves; Esc stops.")
 
-__persistentengine__ = True     # pyRevit: keep the engine for the toasts and the "Check these" window
+__persistentengine__ = True     # pyRevit: keep the engine for the toasts and the "Check These" window
 
 from System.Collections.Generic import List
 import math
@@ -26,7 +26,7 @@ from ci_connect import (JOINT_PARAM, SERVICE_TYPE_RULES, MAX_JOINT_CHAIN, LATERA
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Swap Valve"
-BUILD = "build 22.6 (new CI Tools windows: toasts, click-mode bar, Check these list)"
+BUILD = "build 22.6 (new CI Tools windows: toasts, click-mode bar, Check These list)"
 ABBR_PARAM = "eM_Service Abbreviation"   # the system, exactly (e.g. "CHWR")
 SIZE_TOL_FT = 0.002               # diameters closer than this (feet) count as the same size
 VALVE_WORD = "valve"              # a part/button with this word in its description or palette is a valve
@@ -1522,7 +1522,7 @@ def problem_lines(rs, sk, link):
 
 
 def problem_rows(rs, sk):
-    """The same items as problem_lines, as rows of the "Check these" window (lib/ci_ui.py)."""
+    """The same items as problem_lines, as rows of the "Check These" window (lib/ci_ui.py)."""
     rows = []
     for r in rs:
         for p in r.get("open") or []:
@@ -1538,7 +1538,7 @@ def problem_rows(rs, sk):
 
 
 def show_problem_list(rs, sk):
-    """At the end of the run: the "Check these" window (stays open, can be moved, doesn't block
+    """At the end of the run: the "Check These" window (stays open, can be moved, doesn't block
     Revit) listing what needs a look; clicking a row selects and zooms to those parts."""
     if _T is not None:
         _T["problem_list"] = problem_lines(rs, sk, lambda ids: u"[link {}]".format(ids))
