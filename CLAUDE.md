@@ -83,12 +83,21 @@ The repo root IS the extension folder: pyRevit clones it into
   bold first line, build in the gray footer), choice (big option buttons with hints), pick (searchable list), ask_text,
   toast (our own, bottom right of Revit: done closes in 4 s, warn/err stay until clicked), click_bar (floating bar at
   the top of the view in click mode: count, last, Esc/Done; Done presses Esc), check_list (our own modeless "Check
-  these" window: badges, row click = select + zoom via ExternalEvent, Open report). Never call forms.alert/toast
+  These" window: badges, row click = select + zoom via ExternalEvent, Open report). Never call forms.alert/toast
   directly in a tool. Each call falls back to the plain pyRevit window if ours fails (reasons in ui.errors).
   Blue #1F74C8 (ribbon blue) everywhere, Dev tools orange. Pure logic in `lib/ci_ui_text.py`; ci_ui loads WPF/Revit
   lazily so `checks/sim/test_ui.py` drives it with stand-in controls on both engines. A script that shows a toast,
   the bar or a check list sets `__persistentengine__ = True` (pyRevit's rule for modeless windows/event handlers).
   Dev > UI Preview shows every window with sample text (nothing changes in the model).
+- UI RULE (Chris, 2026-12-18): lib/ci_ui.py IS the UI template. Any PR that adds or changes a window, toast,
+  prompt or ribbon item uses/updates lib/ci_ui (and UI Preview when a new kind of window appears) and the
+  "Windows and ribbon" section of the ci-tools-build skill in the same PR, and says so in a "UI" line of the PR
+  description. `checks/check_ui.py` fails CI if a button calls forms.alert/toast/ask_for_string/SelectFromList/
+  CommandSwitchWindow or print() directly (a deliberate fallback line is marked `# plain-ok`).
+  Decisions so far: ribbon blue #1F74C8 everywhere (Dev orange); window titles in Title Case ("Check These");
+  toasts only for errors / an open side, plus one summary at the end of a run; list search matches the row
+  name only (search_hints=True to include the gray line); click mode = bar with count + Done (presses Esc in
+  Revit); every window falls back to plain pyRevit if ours fails.
 - Swap Valve build 22.6: same logic as 22.5, new windows: a toast per clicked swap, the click-mode bar, Check These
   window instead of the pyRevit output window (test hooks and `_T` results unchanged).
 - Swap Valve build 22.7 (Chris's first Revit look): Done on the bar didn't end click mode (VB AppActivate could

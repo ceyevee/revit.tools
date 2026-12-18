@@ -62,7 +62,7 @@ def ui_alert(msg, exitscript=False):
 def ui_select(items, **kwargs):
     if _T is not None:
         return _T["select"](items)
-    return forms.SelectFromList.show(items, **kwargs)
+    return forms.SelectFromList.show(items, **kwargs)     # plain-ok: the old list, a fallback
 
 
 def inline_pair(part):
