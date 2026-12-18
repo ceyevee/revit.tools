@@ -1,51 +1,93 @@
 #!/usr/bin/env bash
 # Runs every cloud check on the CI Tools scripts. Same steps as .github/workflows/checks.yml.
-# Usage: checks/run_all.sh [api-cache-dir]
+#
+# Usage: checks/run_all.sh [--quick] [api-cache-dir]
+#   (no flag)  FULL: everything, on IronPython 2.7.12 AND CPython 3. Run once before every PR (CI runs it too).
+#   --quick    EDIT LOOP (~2 s): every static check + every test and simulator run on CPython only.
+#              IronPython still COMPILES every script (catches f-strings and other 2.7 syntax), but the
+#              slow IronPython test/sim runs are skipped. Never hand over on a quick pass alone.
+#
+# Steps run in parallel; each one's output is printed in order with its time. Exit 0 = all passed.
+# PyCheck is rebuilt only when its source changed. The Revit API name lists are cached in checks/.api
+# (or reused from ~/.cache/ci-tools/api, which the cloud environment's setup script fills).
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-api="${1:-$root/checks/.api}"
 cd "$root"
-dotnet build checks/PyCheck -c Release -nologo -v q || exit 1
-checks/fetch_api.sh "$api" || exit 1
+quick=0
+if [ "${1:-}" = "--quick" ]; then quick=1; shift; fi
+api="${1:-$root/checks/.api}"
+warm="$HOME/.cache/ci-tools/api"
+if [ ! -d "$api" ] && [ -d "$warm" ]; then mkdir -p "$api" && cp "$warm"/api-*.json "$api"/ 2>/dev/null; fi
+
+dll=checks/PyCheck/bin/Release/net8.0/PyCheck.dll
+if [ ! -f "$dll" ] || [ -n "$(find checks/PyCheck -maxdepth 1 \( -name '*.cs' -o -name '*.csproj' \) -newer "$dll")" ]; then
+    dotnet build checks/PyCheck -c Release -nologo -v q || exit 1
+fi
+checks/fetch_api.sh "$api" > /dev/null || exit 1
+pycheck="dotnet $dll"
+export DOTNET_TieredPGO=0          # ~15% faster IronPython runs, same results
 mapfile -d '' scripts < <(find "CI Tools.tab" lib -name '*.py' -print0 | sort -z)
-status=0
-echo "== IronPython 2.7 syntax"
-dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll syntax "${scripts[@]}" || status=1
-echo "== Revit API names"
-python3 -I checks/check_api.py "$api" "${scripts[@]}" || status=1
-echo "== Undefined names (pyflakes; reaches Revit-only code too)"
-python3 -I checks/check_names.py "${scripts[@]}" || status=1
-echo "== UI rule (every window through lib/ci_ui.py)"
-python3 -I checks/check_ui.py "${scripts[@]}" || status=1
-echo "== Window layouts (XAML)"
-python3 -I checks/check_xaml.py "${scripts[@]}" || status=1
-echo "== Ribbon layout (bundle.yaml layouts, titles, 96x96 icons)"
-python3 -I checks/check_ribbon.py "$root" || status=1
-echo "== Valve picker logic (lib/ci_valvepicker.py)"
-python3 checks/sim/test_picker.py || status=1
-dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll run checks/sim/test_picker.py || status=1
-echo "== Valve window code (Swap Valve PickerWindow, stand-in controls)"
-python3 checks/sim/test_window.py || status=1
-dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll run checks/sim/test_window.py || status=1
-echo "== CI Tools windows (lib/ci_ui.py, stand-in controls)"
-python3 checks/sim/test_ui.py || status=1
-dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll run checks/sim/test_ui.py || status=1
-echo "== Simulated run: Swap Valve Test (fab simulator, not Revit)"
 sv="CI Tools.tab/Dev.panel/Dev.pulldown/Swap Valve Test.pushbutton/script.py"
-pycheck="dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll"
-for engine in ironpython cpython; do
-    simhome="$(mktemp -d)"
-    for args in "--expect 18" "--expect 18" "--shift --expect 76"; do   # quick, quick from saved plan, full
+
+out="$(mktemp -d)"
+trap 'rm -rf "$out"' EXIT
+names=()
+step() {   # step "<title>" <command...>: start in the background, output to its own file
+    local n=${#names[@]}
+    names+=("$1"); shift
+    ( s=$(date +%s%N); "$@" > "$out/$n.log" 2>&1; rc=$?
+      echo "$rc $(( ($(date +%s%N) - s) / 1000000 ))" > "$out/$n.rc" ) &
+}
+sim() {    # sim <engine> <args...>: the Swap Valve Test run against the fab simulator; needs "SIM PASS"
+    local engine=$1; shift
+    local home; home="$(mktemp -d)"
+    for args in "$@"; do
         echo "-- $engine $args"
         if [ "$engine" = ironpython ]; then
             # IronPython 2.7.12 with the real .NET System namespace, like pyRevit
-            HOME="$simhome" IRONPYTHONPATH="$root/checks/sim" $pycheck run checks/sim/run.py "$sv" $args \
-                | tail -2 | tee /dev/stderr | grep -q "SIM PASS" || status=1
+            HOME="$home" IRONPYTHONPATH="$root/checks/sim" $pycheck run checks/sim/run.py "$sv" $args | tail -2 > "$home/r"
         else
-            HOME="$simhome" PYTHONPATH="$root/checks/sim:$root/checks/sim/cpython" python3 checks/sim/run.py \
-                "$sv" $args | tail -2 | tee /dev/stderr | grep -q "SIM PASS" || status=1
+            HOME="$home" PYTHONPATH="$root/checks/sim:$root/checks/sim/cpython" python3 checks/sim/run.py "$sv" $args | tail -2 > "$home/r"
         fi
+        cat "$home/r"; grep -q "SIM PASS" "$home/r" || { rm -rf "$home"; return 1; }
     done
-    rm -rf "$simhome"
+    rm -rf "$home"
+}
+QUICK="--expect 18"; FULL="--shift --expect 76"   # quick run, quick again from the saved plan, every case
+
+step "IronPython 2.7 syntax" $pycheck syntax "${scripts[@]}"
+step "Revit API names (2023-2026)" python3 -I checks/check_api.py "$api" "${scripts[@]}"
+step "Undefined names (pyflakes; reaches Revit-only code too)" python3 -I checks/check_names.py "${scripts[@]}"
+step "UI rule (windows through lib/ci_ui.py, persistent engine)" python3 -I checks/check_ui.py "${scripts[@]}"
+step "Window layouts (XAML)" python3 -I checks/check_xaml.py "${scripts[@]}"
+step "Ribbon layout (bundle.yaml layouts, titles, 96x96 icons)" python3 -I checks/check_ribbon.py "$root"
+step "Valve picker logic [CPython]" python3 checks/sim/test_picker.py
+step "Valve window code [CPython]" python3 checks/sim/test_window.py
+step "CI Tools windows + fake Win32 focus [CPython]" python3 checks/sim/test_ui.py
+step "Simulated Swap Valve Test [CPython]" sim cpython "$QUICK" "$QUICK" "$FULL"
+if [ $quick = 0 ]; then
+    step "Valve picker logic [IronPython]" $pycheck run checks/sim/test_picker.py
+    step "Valve window code [IronPython]" $pycheck run checks/sim/test_window.py
+    step "CI Tools windows + fake Win32 focus [IronPython]" $pycheck run checks/sim/test_ui.py
+    step "Simulated Swap Valve Test, quick x2 [IronPython]" sim ironpython "$QUICK" "$QUICK"
+    step "Simulated Swap Valve Test, every case [IronPython]" sim ironpython "$FULL"
+fi
+wait
+
+status=0
+for i in "${!names[@]}"; do
+    read -r rc ms < "$out/$i.rc"
+    mark=PASS; [ "$rc" = 0 ] || { mark=FAIL; status=1; }
+    printf '== %s  [%s, %d.%01ds]\n' "${names[$i]}" "$mark" $((ms / 1000)) $((ms % 1000 / 100))
+    if [ "$rc" = 0 ]; then tail -3 "$out/$i.log"; else cat "$out/$i.log"; fi
 done
+echo
+python3 -I checks/revit_notes.py 2>/dev/null
+echo
+if [ $quick = 1 ]; then
+    [ $status = 0 ] && echo "QUICK PASS (CPython + IronPython syntax). Run checks/run_all.sh (full) before the PR." \
+                    || echo "QUICK FAIL"
+else
+    [ $status = 0 ] && echo "ALL CHECKS PASS" || echo "CHECKS FAIL"
+fi
 exit $status

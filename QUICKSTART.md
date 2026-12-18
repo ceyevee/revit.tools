@@ -1,0 +1,53 @@
+# CI Tools quickstart (read this instead of exploring)
+
+One page: where things are, how to check, what bites. Rules and Chris's decisions are in `CLAUDE.md`.
+
+## 0. Set up and check (cloud session)
+```bash
+command -v dotnet || sudo apt-get install -y -qq dotnet-sdk-8.0   # setup script normally did this; dot.net is blocked
+python3 -c "import pyflakes" 2>/dev/null || pip install -q pyflakes
+checks/run_all.sh --quick     # ~1 s: every static check + all tests and sims on CPython, IronPython syntax compile
+checks/run_all.sh             # ~12 s warm: the full set on IronPython 2.7.12 too. Once, before the PR. CI = this.
+```
+Edit loop = `--quick`. Hand over only on a full pass. The output ends with REVIT NOTES: paste them into the PR.
+
+## 1. Map
+| Path | What |
+|---|---|
+| `CI Tools.tab/<Panel>.panel/<Button>.pushbutton/` | `script.py` + `bundle.yaml` (title) + `icon.png` 96x96. Panels: Connector, Navigation, Piping, Select, Dev (`Dev.pulldown`). |
+| `CI Tools.tab/**/bundle.yaml` `layout:` | Sets order AND hides anything unlisted: add every new item to its container's layout. |
+| `lib/ci_connect.py` | Evolve-style `connect_elements(doc, nb, nconn, vfree, log, problems)` + part helpers (`get_connectors`, `axis_ends`, `service_type`, `join`, `describe`, `id_value`). |
+| `lib/ci_ui.py` | EVERY window: `ui = ci_ui.UI(title, build=..., dev=...)` then `message / stop / choice / pick / ask_text / toast / click_bar / check_list`. Loads WPF lazily. |
+| `lib/ci_ui_text.py` | Pure logic for ci_ui (colors, wording, search `filter_items`, placement). |
+| `lib/ci_valvepicker.py` | Swap Valve's valve list (catalog, recent, same-system filter, search name+palette only). Pure Python. |
+| `CI Tools.tab/Piping.panel/Swap Valve.pushbutton/script.py` | The big tool (~1.7k lines). Test hooks: `__ci_test__`. History: `docs/swap-valve.md`. |
+| `CI Tools.tab/Dev.panel/Dev.pulldown/Swap Valve Test.pushbutton/` | In-Revit self-test: builds runs, drives Swap Valve, checks, rolls back, writes a report. |
+| `archive/` | Retired buttons + table of reusable functions. Never delete a tool, move it here. |
+| `assets/icons/` | `icon-source.html` (SVGs) + `render_icons.js <out>` -> 96x96 PNGs. Gray #3a3f45 + blue #1f74c8; Dev orange #e07b24. |
+| `checks/run_all.sh` | Runner (parallel; `--quick` / full). |
+| `checks/check_api.py` | Every `DB.X.Y` exists in Revit 2023-2026 (`checks/revit-versions.txt`, dumps cached in `checks/.api`). |
+| `checks/check_names.py` / `check_ui.py` / `check_xaml.py` / `check_ribbon.py` | pyflakes undefined names / windows only through ci_ui + `__persistentengine__` for modeless ones / inline XAML handlers+names / ribbon layouts, titles, icons. |
+| `checks/revit_notes.py` | Compares the ribbon with main: RESTART REVIT (new/removed item), RELOAD (names, icons, lib, persistent engine) or UPDATE only. |
+| `checks/sim/fabsim.py` | Fake Revit fab API + fake pyrevit (`checks/sim/pyrevit`, `Autodesk`). Model new part chains from Chris's reports here. |
+| `checks/sim/run.py` | Runs a button (Swap Valve Test) on fabsim; `--shift` = every case, `--expect N`. Counts now: quick 18, full 76. |
+| `checks/sim/test_ui.py` / `test_window.py` / `test_picker.py` | Stand-in WPF controls drive ci_ui / Swap Valve's PickerWindow / picker logic. |
+| `checks/sim/fake_win32.py` | Fake desktop: keys go to the FOREGROUND window. Use it for any keyboard/focus code. |
+| `checks/PyCheck/` | C# helper: IronPython 2.7.12 `syntax` / `run`, Revit API `api-dump`. |
+| `/mnt/project-files/ci-tools/` | Chris's Revit test reports (`swap-valve-test/runN*`), mockups, inventory probe. |
+
+## 2. Write code that survives Revit
+- IronPython 2.7: no f-strings, `u""` + `.format()`, `unicode()`. `ElementId`: `.Value` (2024+) else `.IntegerValue`.
+- Keep Revit/WPF imports out of `lib/` modules the tests import (or load them lazily like ci_ui).
+- Windows: only through `ci_ui`. Toast / click bar / Check These need `__persistentengine__ = True` (check_ui enforces).
+- Keys and focus: a key press lands on the foreground window. Bring Revit's `uiapp.MainWindowHandle` forward first
+  (`ci_ui._Wpf.send_esc`); test with `fake_win32`.
+- Search boxes match only what the row shows (name, palette), never hidden text (service). Tests check every word.
+- Fab: place by size `FabricationPart.Create(doc, button, d, d, level)`; `eM_Service Type` is empty on new parts
+  (fall back to the config's service type); ids change after connects (re-find by walking connectors); copy only PMI*.
+- Version guards for API differences; `FabricationPartJustification` is in `DB.Fabrication`.
+
+## 3. Handoff checklist (each Revit round trip costs Chris an Update + a Revit run)
+1. `checks/run_all.sh` full pass. New Revit behavior modeled in fabsim / fakes first, and the sim reproduces any failure Chris saw.
+2. Mutation check: break the fix on purpose, see a check fail, restore.
+3. PR: attribution lines, a "UI" line, and a "Revit test" section = REVIT NOTES + exact clicks and expected result.
+4. New ribbon item: tell Chris to close and reopen Revit (Update/Reload don't show it).
