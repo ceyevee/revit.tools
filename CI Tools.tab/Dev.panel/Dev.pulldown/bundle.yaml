@@ -1,0 +1,6 @@
+title: Dev
+tooltip: Developer tools for building and testing CI Tools (Swap Valve Test, Inventory, Snapshot). Not for everyday work.
+layout:
+  - Swap Valve Test
+  - Inventory
+  - Snapshot

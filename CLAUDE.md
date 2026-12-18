@@ -30,6 +30,17 @@ The repo root IS the extension folder: pyRevit clones it into
 
 ## Layout
 - `CI Tools.tab/<Panel>.panel/<Button>.pushbutton/script.py` (+ `bundle.yaml`, `icon.png` 96x96).
+- Ribbon (cleanup 2026-12-18, Chris picked layout A): panels Connector (Grooved, Weld), Navigation (Zoom Selection),
+  Piping (Swap Valve), Select (Assemblies, Neighbors), Dev (one `Dev.pulldown`: Swap Valve Test, Inventory, Snapshot).
+  The tab's `bundle.yaml` layout sets panel order and the pulldown's sets its order. A layout HIDES any child it
+  doesn't list: add every new panel/button to the layout of its container. `checks/check_ribbon.py` enforces this,
+  plus a title and a 96x96 icon on every button. Dev tools go in the Dev pulldown, never on a work panel.
+- Icons: flat pyRevit style, gray #3a3f45 line art + one blue #1f74c8 accent; dev tools use orange #e07b24 (green
+  check for tests). Source SVGs in `assets/icons/icon-source.html`; render with `node assets/icons/render_icons.js <out>`
+  (96x96 transparent PNGs; ids map: assy=Assemblies, neigh=Neighbors, inv=Inventory, snap=Snapshot,
+  test=Swap Valve Test), then copy each to its button's icon.png.
+- `archive/`: retired buttons (Pin Ends, Place Valve, Finish Swap) + README with reusable functions. Not loaded by
+  pyRevit. Never delete a tool: move it here. Check archive/ and lib/ before building anything new.
 - `checks/`: cloud checks. `PyCheck` (C#) compiles scripts with IronPython 2.7.12 and dumps Revit API names
   from the Nice3point reference packages. `check_api.py` checks every `DB.X.Y` against each Revit version.
 - `checks/sim/`: a small fab simulator (fake pyrevit + Revit API) that runs the Swap Valve Test button end to end.
@@ -39,7 +50,7 @@ The repo root IS the extension folder: pyRevit clones it into
 - Before any handoff to Chris: model every part chain from his latest real reports in `checks/sim/fabsim.py`
   (RULES, valves, reducers) and confirm the simulator reproduces any failure he saw. Each round trip costs him
   a pyRevit Update plus a Revit run, so catch test-side bugs here.
-- `CI Tools.tab/Tests.panel/Swap Valve Test`: click = quick (one case per service plus plug, rotation and batch,
+- `CI Tools.tab/Dev.panel/Dev.pulldown/Swap Valve Test` (finds Swap Valve by walking up to the .tab folder): click = quick (one case per service plus plug, rotation and batch,
   about 10), Shift+click = every case. Saves its part picks to `Documents\CI Tools Snapshots\SwapValveTest plan.json` and reuses them. builds pipe-valve-pipe runs, drives the real Swap Valve script
   through its `__ci_test__` hooks, checks results, rolls everything back, writes a report.
 - `lib/ci_valvepicker.py`: Swap Valve's valve-list logic (recent valves, same-system filter, search). Pure Python,
