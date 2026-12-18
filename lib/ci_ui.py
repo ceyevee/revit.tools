@@ -51,18 +51,25 @@ class _Wpf(object):
     def load(self, xaml):
         return self.markup.XamlReader.Parse(xaml)
 
-    def send_esc(self):
-        """Gives Revit the focus back and presses Esc (ends a PickObject)."""
-        import clr
+    def send_esc(self, hwnd=None):
+        """Brings Revit's own window (hwnd) to the front and presses Esc there, as if you clicked Revit and
+        pressed Esc: that ends a PickObject. (22.6 activated the process's first window, which could be our
+        bar, so the Esc never reached Revit.) Returns how the key was sent."""
         try:
-            clr.AddReference("Microsoft.VisualBasic")
-            from Microsoft.VisualBasic import Interaction
-            Interaction.AppActivate(self.diag.Process.GetCurrentProcess().Id)
+            import ctypes
+            user32 = ctypes.windll.user32
+            if hwnd is not None:
+                user32.SetForegroundWindow(ctypes.c_void_p(int(hwnd.ToInt64())))
+            user32.keybd_event(0x1B, 0, 0, 0)          # Esc down
+            user32.keybd_event(0x1B, 0, 2, 0)          # Esc up
+            return "keybd"
         except Exception:
             pass
+        import clr
         clr.AddReference("System.Windows.Forms")
         from System.Windows.Forms import SendKeys
         SendKeys.SendWait("{ESC}")
+        return "sendkeys"
 
     def open_path(self, path):
         psi = self.diag.ProcessStartInfo(path)
@@ -442,16 +449,7 @@ class UI(object):
         """Revit's window is the owner: ours stays on top of Revit, centered on it, not on other apps."""
         W = _wpf()
         try:
-            h = None
-            app = _revit()
-            if app is not None:
-                try:
-                    h = app.uiapp.MainWindowHandle
-                except Exception:
-                    h = None
-            if h is None:
-                h = W.diag.Process.GetCurrentProcess().MainWindowHandle
-            W.interop.WindowInteropHelper(w).Owner = h
+            W.interop.WindowInteropHelper(w).Owner = _revit_hwnd()
         except Exception as ex:
             self._fail("owner", ex)
             w.WindowStartupLocation = W.win.WindowStartupLocation.CenterScreen
@@ -836,6 +834,17 @@ class UI(object):
         w.Left, w.Top = ut.place(r, (w.ActualWidth, w.ActualHeight), where)
 
 
+def _revit_hwnd():
+    """Revit's main window handle."""
+    app = _revit()
+    if app is not None:
+        try:
+            return app.uiapp.MainWindowHandle
+        except Exception:
+            pass
+    return _wpf().diag.Process.GetCurrentProcess().MainWindowHandle
+
+
 def _close(w):
     try:
         w.Close()
@@ -915,7 +924,11 @@ class ClickBar(object):
     def _done(self, s, e):
         self.done = True
         try:
-            _wpf().send_esc()
+            self.c("bar_prompt").Text = u"Finishing..."      # shows the click arrived, even if Revit lags
+        except Exception:
+            pass
+        try:
+            _wpf().send_esc(_revit_hwnd())
         except Exception as ex:
             self.ui._fail("done", ex)
 

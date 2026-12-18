@@ -26,7 +26,7 @@ from ci_connect import (JOINT_PARAM, SERVICE_TYPE_RULES, MAX_JOINT_CHAIN, LATERA
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Swap Valve"
-BUILD = "build 22.6 (new CI Tools windows: toasts, click-mode bar, Check These list)"
+BUILD = "build 22.7 (Done on the click bar ends click mode; a toast per swap only on an error)"
 ABBR_PARAM = "eM_Service Abbreviation"   # the system, exactly (e.g. "CHWR")
 SIZE_TOL_FT = 0.002               # diameters closer than this (feet) count as the same size
 VALVE_WORD = "valve"              # a part/button with this word in its description or palette is a valve
@@ -1648,14 +1648,11 @@ def pick_next():
 
 
 def swap_toast(rec):
-    """A toast after each clicked swap (closes itself; a connection left open stays until clicked)."""
-    name = _u(rec.get("new_name") or u"")
+    """A toast after a clicked swap ONLY when something went wrong (Chris, 2026-12-18: a toast per valve is too
+    much). It stays until clicked; the bar's count shows the clean swaps."""
     if rec.get("open"):
-        ui.toast(u"Swapped, but a side was left open", name + u"\nIt's listed when you finish (Esc).", kind="err")
-    elif rec["notes"] or rec["pmi_failed"]:
-        ui.toast(u"Swapped (with notes)", name + u"\nThe notes are in the report when you finish.", kind="ok")
-    else:
-        ui.toast(u"Swapped", name, kind="ok")
+        ui.toast(u"Swapped, but a side was left open", _u(rec.get("new_name") or u"") +
+                 u"\nIt's listed when you finish (Esc or Done).", kind="err")
 
 
 n_res, n_skip = len(results), len(skipped)
