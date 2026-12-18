@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+body{margin:0;background:#fff;font-family:"Segoe UI",Arial,sans-serif;color:#222;padding:24px 28px;width:1180px}
+h1{font-size:20px;margin:0 0 4px}
+h2{font-size:15px;margin:26px 0 8px;color:#333}
+h2 small{font-weight:400;color:#666;font-size:13px}
+.note{font-size:12.5px;color:#555;margin:6px 0 0;max-width:1100px;line-height:1.45}
+.tabs{display:flex;gap:0;background:#d9d9d9;font-size:11px;padding:2px 6px 0}
+.tabs span{padding:3px 9px;color:#333}
+.tabs .on{background:#f3f3f3;border:1px solid #bbb;border-bottom:none}
+.ribbon{display:flex;background:#f3f3f3;border:1px solid #bbb;border-top:none;align-items:stretch;width:max-content;position:relative}
+.panel{display:flex;flex-direction:column;border-right:1px solid #cfcfcf}
+.btns{display:flex;padding:4px 4px 0;gap:2px;min-height:74px;align-items:flex-start}
+.title{font-size:11px;color:#444;text-align:center;background:#e4e4e4;padding:2px 6px 3px;position:relative}
+.title .arrow{position:absolute;right:4px;top:2px;font-size:9px;color:#333}
+.big{display:flex;flex-direction:column;align-items:center;width:62px;padding:3px 2px;border:1px solid transparent;border-radius:2px}
+.big svg,.big img{width:32px;height:32px}
+.big .lbl{font-size:11px;line-height:13px;text-align:center;margin-top:3px}
+.big.hov{background:#dbe8f6;border-color:#9cc0e6}
+.small{display:flex;flex-direction:column;gap:2px;padding-top:2px}
+.small .row{display:flex;align-items:center;gap:4px;font-size:11px;padding:2px 6px 2px 3px}
+.small svg{width:16px;height:16px}
+.dd{position:absolute;background:#fafafa;border:1px solid #9a9a9a;box-shadow:2px 3px 6px rgba(0,0,0,.25);font-size:12px;z-index:5}
+.dd .it{display:flex;align-items:center;gap:8px;padding:5px 18px 5px 6px}
+.dd .it svg{width:32px;height:32px}
+.dd .it.hov{background:#dbe8f6}
+.slide{position:absolute;background:#f3f3f3;border:1px solid #9a9a9a;box-shadow:2px 3px 6px rgba(0,0,0,.25);display:flex;padding:4px;gap:2px;z-index:5}
+.cap{font-size:11.5px;color:#666;margin-top:4px}
+.flag{display:inline-block;background:#1f74c8;color:#fff;font-size:11px;border-radius:3px;padding:1px 6px;margin-left:6px;vertical-align:2px}
+.sheet{display:grid;grid-template-columns:repeat(5,150px);gap:10px;margin-top:6px}
+.cell{border:1px solid #ddd;border-radius:6px;padding:10px 4px 8px;text-align:center;font-size:12px;background:#fafafa}
+.cell svg{width:64px;height:64px;display:block;margin:0 auto 6px}
+.cell .s{display:flex;justify-content:center;gap:10px;margin-bottom:6px;align-items:end}
+.cell .s svg{display:inline-block;margin:0}
+</style></head><body>
+
+<svg width="0" height="0" style="position:absolute">
+<defs>
+<!-- ink #3a3f45, accent blue #1f74c8, ok green #2e9e4f, dev orange #e07b24 -->
+<symbol id="i-grooved" viewBox="0 0 32 32">
+  <path d="M2 9h16l1.8 3h3.4L25 9h4v14h-4l-1.8-3h-3.4L18 23H2" fill="none" stroke="#3a3f45" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M19.8 12h3.4M19.8 20h3.4" stroke="#1f74c8" stroke-width="2.6"/>
+  <path d="M21.5 4v4M21.5 24v4" stroke="#1f74c8" stroke-width="2" stroke-linecap="round"/></symbol>
+<symbol id="i-weld" viewBox="0 0 32 32">
+  <path d="M2 9h18l6 7-6 7H2" fill="none" stroke="#3a3f45" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M20 9l6 7-6 7" fill="none" stroke="#1f74c8" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M28 3.5l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1z" fill="#1f74c8"/></symbol>
+<symbol id="i-zoom" viewBox="0 0 32 32">
+  <circle cx="13" cy="13" r="9" fill="none" stroke="#3a3f45" stroke-width="2.2"/>
+  <path d="M19.6 19.6l8.4 8.4" stroke="#3a3f45" stroke-width="3.4" stroke-linecap="round"/>
+  <rect x="8.5" y="8.5" width="9" height="9" fill="#1f74c8" fill-opacity=".15" stroke="#1f74c8" stroke-width="1.6" stroke-dasharray="2.2 1.6"/>
+</symbol>
+<symbol id="i-swap" viewBox="0 0 32 32"><path d="M4 6l12 7-12 7zM28 6l-12 7 12 7z" fill="none" stroke="#3a3f45" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M16 13V4M11.5 3.5h9" stroke="#3a3f45" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M7 24.5h17" stroke="#1f74c8" stroke-width="2.2"/><path d="M23 20.5l5 4-5 4z" fill="#1f74c8"/>
+  <path d="M9 28.5h0" /></symbol>
+<symbol id="i-assy" viewBox="0 0 32 32">
+  <rect x="2.5" y="2.5" width="27" height="27" rx="2" fill="none" stroke="#1f74c8" stroke-width="1.8" stroke-dasharray="3 2.2"/>
+  <g fill="none" stroke="#3a3f45" stroke-width="2" stroke-linejoin="round">
+   <path d="M8 12h10v8H8z"/><path d="M18 14h6v-5M24 9h2M18 18h6v5h2"/>
+  </g>
+  <circle cx="8" cy="16" r="0" />
+</symbol>
+<symbol id="i-neigh" viewBox="0 0 32 32">
+  <path d="M8.4 16h4M19.6 16h4" stroke="#3a3f45" stroke-width="2"/>
+  <circle cx="16" cy="16" r="5" fill="#1f74c8"/>
+  <circle cx="5" cy="16" r="3.4" fill="none" stroke="#3a3f45" stroke-width="2"/>
+  <circle cx="27" cy="16" r="3.4" fill="none" stroke="#3a3f45" stroke-width="2"/>
+  <path d="M2 9V6h3M27 6h3v3M2 23v3h3M27 26h3v-3" fill="none" stroke="#1f74c8" stroke-width="1.6"/>
+</symbol>
+<symbol id="i-test" viewBox="0 0 32 32"><g transform="translate(-2 -1) scale(.85)"><path d="M4 6l12 7-12 7zM28 6l-12 7 12 7z" fill="none" stroke="#3a3f45" stroke-width="2.2" stroke-linejoin="round"/><path d="M16 13V4M11.5 3.5h9" stroke="#3a3f45" stroke-width="2.2" stroke-linecap="round"/></g>
+  <circle cx="23.5" cy="23.5" r="7.5" fill="#2e9e4f"/>
+  <path d="M19.8 23.7l2.6 2.6 4.8-5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-inv" viewBox="0 0 32 32">
+  <path d="M11 4H8a2 2 0 0 0-2 2v21a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3" fill="none" stroke="#3a3f45" stroke-width="2"/>
+  <rect x="11" y="2" width="10" height="5" rx="1.5" fill="none" stroke="#3a3f45" stroke-width="2"/>
+  <g stroke="#3a3f45" stroke-width="2"><path d="M14 13h8M14 18h8M14 23h8"/></g>
+  <g fill="#e07b24"><rect x="9.5" y="11.8" width="2.6" height="2.6"/><rect x="9.5" y="16.8" width="2.6" height="2.6"/><rect x="9.5" y="21.8" width="2.6" height="2.6"/></g>
+</symbol>
+<symbol id="i-snap" viewBox="0 0 32 32">
+  <path d="M3 10h6l2.5-4h9l2.5 4h6v16H3z" fill="none" stroke="#3a3f45" stroke-width="2" stroke-linejoin="round"/>
+  <circle cx="16" cy="17" r="5.2" fill="none" stroke="#e07b24" stroke-width="2.2"/>
+  <circle cx="16" cy="17" r="1.6" fill="#e07b24"/>
+</symbol>
+<symbol id="i-dev" viewBox="0 0 32 32">
+  <path d="M20.5 3.5a6.5 6.5 0 0 0-6 8.8L4.2 22.6a2.6 2.6 0 0 0 3.7 3.7L18.2 16a6.5 6.5 0 0 0 8.8-6l-3.8 3.8-3.6-1-1-3.6z" fill="none" stroke="#3a3f45" stroke-width="2" stroke-linejoin="round"/>
+  <circle cx="25" cy="25" r="5.5" fill="#e07b24"/>
+  <path d="M25 22v3.5M25 27.6v.2" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+</symbol>
+</defs></svg>
+
+<h1>CI Tools icons (source) and ribbon mockup</h1>
+<div class="note">New flat icons in the pyRevit style: dark gray line art with one blue accent each (orange marks the Dev tools, so they never look like work tools). Every button keeps a distinct shape.</div>
+
+<h2>Option A: Dev panel with one pulldown <span class="flag">recommended</span> <small>(shown closed, then opened)</small></h2>
+<div style="display:flex;gap:40px;align-items:flex-start">
+<div>
+<div class="tabs"><span>Systems</span><span>Insert</span><span>Annotate</span><span>Analyze</span><span>pyRevit</span><span class="on">CI Tools</span><span>Modify</span></div>
+<div class="ribbon">
+ <div class="panel"><div class="btns">
+  <div class="big"><svg><use href="#i-grooved"/></svg><div class="lbl">Grooved</div></div>
+  <div class="big"><svg><use href="#i-weld"/></svg><div class="lbl">Weld</div></div>
+ </div><div class="title">Connector</div></div>
+ <div class="panel"><div class="btns"><div class="big"><svg><use href="#i-zoom"/></svg><div class="lbl">Zoom Selection</div></div></div><div class="title">Navigation</div></div>
+ <div class="panel"><div class="btns"><div class="big"><svg><use href="#i-swap"/></svg><div class="lbl">Swap Valve</div></div></div><div class="title">Piping</div></div>
+ <div class="panel"><div class="btns">
+  <div class="big"><svg><use href="#i-assy"/></svg><div class="lbl">Assemblies</div></div>
+  <div class="big"><svg><use href="#i-neigh"/></svg><div class="lbl">Neighbors</div></div>
+ </div><div class="title">Select</div></div>
+ <div class="panel"><div class="btns"><div class="big" style="width:44px"><svg><use href="#i-dev"/></svg><div class="lbl">Dev ▾</div></div></div><div class="title">Dev</div></div>
+</div>
+<div class="cap">Closed: one small Dev button at the far right. Nothing runs until you open it and pick a tool (2 clicks).</div>
+</div>
+<div>
+<div class="tabs"><span class="on">CI Tools</span><span>Modify</span></div>
+<div class="ribbon" style="height:94px">
+ <div class="panel"><div class="btns"><div class="big"><svg><use href="#i-assy"/></svg><div class="lbl">Assemblies</div></div><div class="big"><svg><use href="#i-neigh"/></svg><div class="lbl">Neighbors</div></div></div><div class="title">Select</div></div>
+ <div class="panel"><div class="btns"><div class="big hov" style="width:44px"><svg><use href="#i-dev"/></svg><div class="lbl">Dev ▾</div></div></div><div class="title">Dev</div></div>
+ <div class="dd" style="left:128px;top:72px">
+  <div class="it hov"><svg><use href="#i-test"/></svg>Swap Valve Test</div>
+  <div class="it"><svg><use href="#i-inv"/></svg>Inventory</div>
+  <div class="it"><svg><use href="#i-snap"/></svg>Snapshot</div>
+ </div>
+</div>
+<div style="height:120px"></div>
+</div>
+</div>
+
+<h2>Option B: hidden in a slide-out <small>(no Dev panel; the arrow on the Select panel title opens it)</small></h2>
+<div style="display:flex;gap:40px;align-items:flex-start">
+<div>
+<div class="tabs"><span>Systems</span><span>Insert</span><span>Annotate</span><span>Analyze</span><span>pyRevit</span><span class="on">CI Tools</span><span>Modify</span></div>
+<div class="ribbon">
+ <div class="panel"><div class="btns">
+  <div class="big"><svg><use href="#i-grooved"/></svg><div class="lbl">Grooved</div></div>
+  <div class="big"><svg><use href="#i-weld"/></svg><div class="lbl">Weld</div></div>
+ </div><div class="title">Connector</div></div>
+ <div class="panel"><div class="btns"><div class="big"><svg><use href="#i-zoom"/></svg><div class="lbl">Zoom Selection</div></div></div><div class="title">Navigation</div></div>
+ <div class="panel"><div class="btns"><div class="big"><svg><use href="#i-swap"/></svg><div class="lbl">Swap Valve</div></div></div><div class="title">Piping</div></div>
+ <div class="panel"><div class="btns">
+  <div class="big"><svg><use href="#i-assy"/></svg><div class="lbl">Assemblies</div></div>
+  <div class="big"><svg><use href="#i-neigh"/></svg><div class="lbl">Neighbors</div></div>
+ </div><div class="title">Select <span class="arrow">▾</span></div></div>
+</div>
+<div class="cap">Closed: the ribbon shows only your work tools.</div>
+</div>
+<div>
+<div class="tabs"><span class="on">CI Tools</span><span>Modify</span></div>
+<div class="ribbon" style="height:94px">
+ <div class="panel"><div class="btns">
+  <div class="big"><svg><use href="#i-assy"/></svg><div class="lbl">Assemblies</div></div>
+  <div class="big"><svg><use href="#i-neigh"/></svg><div class="lbl">Neighbors</div></div>
+ </div><div class="title" style="background:#dbe8f6">Select <span class="arrow">▾</span></div></div>
+ <div class="slide" style="left:0;top:96px">
+  <div class="big"><svg><use href="#i-test"/></svg><div class="lbl">Swap Valve Test</div></div>
+  <div class="big"><svg><use href="#i-inv"/></svg><div class="lbl">Inventory</div></div>
+  <div class="big"><svg><use href="#i-snap"/></svg><div class="lbl">Snapshot</div></div>
+ </div>
+</div>
+<div style="height:120px"></div>
+</div>
+</div>
+<div class="note">B is cleaner, but the slide-out hangs off a work panel and it's easy to forget it's there. A keeps dev tools in their own labeled spot, which scales better as more test buttons come.</div>
+
+<h2>New icon set <small>(large 32 px and small 16 px, as Revit shows them)</small></h2>
+<div class="sheet">
+ <div class="cell"><div class="s"><svg><use href="#i-grooved"/></svg><svg style="width:16px;height:16px"><use href="#i-grooved"/></svg></div>Grooved</div>
+ <div class="cell"><div class="s"><svg><use href="#i-weld"/></svg><svg style="width:16px;height:16px"><use href="#i-weld"/></svg></div>Weld</div>
+ <div class="cell"><div class="s"><svg><use href="#i-zoom"/></svg><svg style="width:16px;height:16px"><use href="#i-zoom"/></svg></div>Zoom Selection</div>
+ <div class="cell"><div class="s"><svg><use href="#i-swap"/></svg><svg style="width:16px;height:16px"><use href="#i-swap"/></svg></div>Swap Valve</div>
+ <div class="cell"><div class="s"><svg><use href="#i-assy"/></svg><svg style="width:16px;height:16px"><use href="#i-assy"/></svg></div>Assemblies</div>
+ <div class="cell"><div class="s"><svg><use href="#i-neigh"/></svg><svg style="width:16px;height:16px"><use href="#i-neigh"/></svg></div>Neighbors</div>
+ <div class="cell"><div class="s"><svg><use href="#i-dev"/></svg><svg style="width:16px;height:16px"><use href="#i-dev"/></svg></div>Dev</div>
+ <div class="cell"><div class="s"><svg><use href="#i-test"/></svg><svg style="width:16px;height:16px"><use href="#i-test"/></svg></div>Swap Valve Test</div>
+ <div class="cell"><div class="s"><svg><use href="#i-inv"/></svg><svg style="width:16px;height:16px"><use href="#i-inv"/></svg></div>Inventory</div>
+<div class="cell"><div class="s"><svg><use href="#i-snap"/></svg><svg style="width:16px;height:16px"><use href="#i-snap"/></svg></div>Snapshot</div></div>
+</body></html>

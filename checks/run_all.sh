@@ -15,6 +15,8 @@ echo "== Revit API names"
 python3 -I checks/check_api.py "$api" "${scripts[@]}" || status=1
 echo "== Window layouts (XAML)"
 python3 -I checks/check_xaml.py "${scripts[@]}" || status=1
+echo "== Ribbon layout (bundle.yaml layouts, titles, 96x96 icons)"
+python3 -I checks/check_ribbon.py "$root" || status=1
 echo "== Valve picker logic (lib/ci_valvepicker.py)"
 python3 checks/sim/test_picker.py || status=1
 dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll run checks/sim/test_picker.py || status=1
@@ -22,7 +24,7 @@ echo "== Valve window code (Swap Valve PickerWindow, stand-in controls)"
 python3 checks/sim/test_window.py || status=1
 dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll run checks/sim/test_window.py || status=1
 echo "== Simulated run: Swap Valve Test (fab simulator, not Revit)"
-sv="CI Tools.tab/Tests.panel/Swap Valve Test.pushbutton/script.py"
+sv="CI Tools.tab/Dev.panel/Dev.pulldown/Swap Valve Test.pushbutton/script.py"
 pycheck="dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll"
 for engine in ironpython cpython; do
     simhome="$(mktemp -d)"
