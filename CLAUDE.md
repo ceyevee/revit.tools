@@ -89,7 +89,7 @@ The repo root IS the extension folder: pyRevit clones it into
   lazily so `checks/sim/test_ui.py` drives it with stand-in controls on both engines. A script that shows a toast,
   the bar or a check list sets `__persistentengine__ = True` (pyRevit's rule for modeless windows/event handlers).
   Dev > UI Preview shows every window with sample text (nothing changes in the model).
-- Swap Valve build 22.6: same logic as 22.5, new windows: a toast per clicked swap, the click-mode bar, Check these
+- Swap Valve build 22.6: same logic as 22.5, new windows: a toast per clicked swap, the click-mode bar, Check These
   window instead of the pyRevit output window (test hooks and `_T` results unchanged).
 - Swap Valve build 22 (2026-12-16): no modifier keys needed. Click with valves selected (model or schedule rows) =
   batch, one undo, the new-valve window once per system (cancel = that system's valves skipped), then click mode.

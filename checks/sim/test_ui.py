@@ -475,7 +475,7 @@ ok = ui.check_list(u"2 items to check", [{"kind": "err", "badge": "Left open", "
                    report=u"C:\\Users\\me\\Documents\\CI Tools Snapshots\\SwapValve 1.txt")
 cw = W.windows[-1]
 check("check list shown", ok and cw.shown == 1 and not cw.closed, ui.errors)
-check("check title", cw.FindName("c_title").Text == u"Swap Valve: check these")
+check("check title", cw.FindName("c_title").Text == u"Swap Valve: Check These")
 check("check footer", cw.FindName("c_build").Text == u"build 22.6 \u00b7 report: SwapValve 1.txt",
       cw.FindName("c_build").Text)
 check("check chips", [ch.Child.Text for ch in cw.FindName("c_chips").Children] == [u"1 left open", u"1 not swapped"])

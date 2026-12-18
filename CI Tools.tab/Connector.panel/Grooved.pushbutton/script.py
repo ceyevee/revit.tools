@@ -4,7 +4,7 @@ __doc__ = ("Select one or more fabrication pipes first. Changes each pipe's free
            "to the connector named in TARGET_NAME. Pipes with both ends free or both "
            "ends connected are skipped and left selected.")
 
-__persistentengine__ = True     # pyRevit: keep the engine for the toast and the "Check these" window
+__persistentengine__ = True     # pyRevit: keep the engine for the toast and the "Check These" window
 
 from System.Collections.Generic import List
 from pyrevit import revit, DB, script

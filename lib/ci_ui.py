@@ -808,7 +808,7 @@ class UI(object):
             def link(ids):
                 from Autodesk.Revit.DB import ElementId
                 return out.linkify([ElementId(n) for n in ids], title=u"select and zoom")
-            out.set_title(u"{}: check these".format(self.title))
+            out.set_title(u"{}: Check These".format(self.title))
             out.print_md(u"### {}: {}".format(self.title, msg))
             out.print_md(sub)
             for line in ut.check_lines(rows, link):
@@ -971,14 +971,14 @@ def _zoom_event():
 
 
 class CheckList(object):
-    """The "Check these" window."""
+    """The "Check These" window."""
     def __init__(self, ui, msg, rows, sub, report):
         W = _wpf()
         self.ui = ui
         self.handler, self.event = _zoom_event()
         w = self.w = W.load(CHECK_XAML)
         c = w.FindName
-        w.Title = u"{}: check these".format(ui.title)
+        w.Title = u"{}: Check These".format(ui.title)
         c("c_title").Text = w.Title
         c("c_badge").Background = W.brush(ut.badge_color(ui.dev))
         c("c_head").Text = msg

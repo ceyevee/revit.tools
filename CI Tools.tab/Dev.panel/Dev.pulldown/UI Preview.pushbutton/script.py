@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 __title__ = "UI Preview"
-__persistentengine__ = True     # pyRevit: keep the engine for the toasts, the bar and the Check these window
+__persistentengine__ = True     # pyRevit: keep the engine for the toasts, the bar and the Check These window
 __doc__ = ("Shows every CI Tools window with sample text (message boxes, choice, list, text box, toasts, "
-           "the click-mode bar and the Check these list), so you can see them in Revit. "
+           "the click-mode bar and the Check These list), so you can see them in Revit. "
            "Changes nothing in the model.")
 
 import os
@@ -23,7 +23,7 @@ picked = []                                                  # element ids click
 def messages():
     demo.message(u"4 valves swapped", u"CHWR \u00b7 Nibco T-585-70 Ball Valve\nAll connected, PMI values copied.",
                  kind="ok")
-    demo.message(u"3 swapped, 1 needs a look", u"1 connection was left open. It's listed in the Check these "
+    demo.message(u"3 swapped, 1 needs a look", u"1 connection was left open. It's listed in the Check These "
                  u"window, with a link to zoom to it.", kind="warn", buttons=[u"Open report", u"OK"])
     demo.message(u"Couldn't connect the new valve", u"Revit refused the connect: the ends are 1/8\" apart.",
                  kind="err")
@@ -109,7 +109,7 @@ def check_list():
     finally:
         f.close()
     demo.check_list(u"{} items to check".format(len(rows)), rows, report=report)
-    me.toast(u"The Check these window stays open", u"Click a row to select and zoom; move it anywhere. "
+    me.toast(u"The Check These window stays open", u"Click a row to select and zoom; move it anywhere. "
              u"Close it when done.", kind="info")
 
 
@@ -118,7 +118,7 @@ STEPS = [
     (u"Choice, list and text", u"Option buttons, a searchable list, a text box", questions),
     (u"Toasts", u"One that closes itself, one that stays", toasts),
     (u"Click mode", u"The bar at the top of the view; click any elements, Esc or Done ends", click_mode),
-    (u"Check these list", u"Rows that select and zoom to elements in this view", check_list),
+    (u"Check These list", u"Rows that select and zoom to elements in this view", check_list),
 ]
 EVERYTHING = u"Everything, in order"
 
@@ -142,5 +142,5 @@ while True:
                    u"Send me this list:\n" + u"\n".join(errors[:12]), kind="err")
         del me.errors[:]
         del demo.errors[:]
-    if choice == u"Check these list" or choice == EVERYTHING:
-        break                           # leave the Check these window open to try
+    if choice == u"Check These list" or choice == EVERYTHING:
+        break                           # leave the Check These window open to try
