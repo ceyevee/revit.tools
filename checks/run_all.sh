@@ -15,6 +15,8 @@ echo "== Revit API names"
 python3 -I checks/check_api.py "$api" "${scripts[@]}" || status=1
 echo "== Undefined names (pyflakes; reaches Revit-only code too)"
 python3 -I checks/check_names.py "${scripts[@]}" || status=1
+echo "== UI rule (every window through lib/ci_ui.py)"
+python3 -I checks/check_ui.py "${scripts[@]}" || status=1
 echo "== Window layouts (XAML)"
 python3 -I checks/check_xaml.py "${scripts[@]}" || status=1
 echo "== Ribbon layout (bundle.yaml layouts, titles, 96x96 icons)"
