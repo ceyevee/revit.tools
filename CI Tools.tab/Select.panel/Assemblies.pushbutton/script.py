@@ -1,5 +1,8 @@
 
+__persistentengine__ = True     # pyRevit: keep the engine for the toast
+
 from pyrevit import revit, DB, script
+import ci_ui
 from System.Collections.Generic import List
 
 doc = revit.doc
@@ -23,6 +26,6 @@ for assembly in assemblies:
 # Select assembly wrappers only
 if assembly_ids.Count > 0:
     uidoc.Selection.SetElementIds(assembly_ids)
-    print("Selected {} Assembly Instances.".format(assembly_ids.Count))
+    ci_ui.UI("Assemblies").toast("Selected {} assemblies".format(assembly_ids.Count), kind="ok")
 else:
-    print("No Assembly Instances found in this view.")
+    ci_ui.UI("Assemblies").message("No assemblies in this view", kind="info")

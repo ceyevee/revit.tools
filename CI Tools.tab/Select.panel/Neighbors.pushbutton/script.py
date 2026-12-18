@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 __title__ = "Neighbors"
+__persistentengine__ = True     # pyRevit: keep the engine for the toast
 __doc__ = ("Adds the elements connected to each selected element to the selection. "
            "If a neighbor is a joint (eM_Service Type = Joint or Coupling or Coupling), keeps going through it "
            "so the pipe/fitting on its far side is selected too. Original selection is kept.")
 
 from System.Collections.Generic import List
-from pyrevit import revit, DB, forms
+from pyrevit import revit, DB
+import ci_ui
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Neighbors"
@@ -16,6 +18,7 @@ MAX_JOINT_CHAIN = 5               # safety limit: joints passed through in a row
 
 uidoc = revit.uidoc
 doc = revit.doc
+ui = ci_ui.UI(TITLE)
 
 
 def id_value(eid):
@@ -61,7 +64,7 @@ def get_connectors(element):
 
 sel_ids = list(uidoc.Selection.GetElementIds())
 if not sel_ids:
-    forms.alert("Select one or more elements first.", title=TITLE, exitscript=True)
+    ui.stop("Select one or more elements first")
 
 selected = set(id_value(i) for i in sel_ids)
 new_ids = {}          # id value -> ElementId (added neighbors)
@@ -115,7 +118,7 @@ if new_ids:
         all_ids.Add(oid)
     uidoc.Selection.SetElementIds(all_ids)
 
-msg = "Added {} connected element(s).".format(len(new_ids))
+msg = ""
 if joints_passed:
     msg += " {} joint(s) passed through.".format(joints_passed)
 if chain_limit_hit:
@@ -126,9 +129,6 @@ if no_connectors:
     msg += " {} selected element(s) have no connectors.".format(no_connectors)
 
 if not new_ids:
-    forms.alert("No new connected elements to add.\n\n" + msg, title=TITLE)
+    ui.message("No new connected elements to add", msg.strip(), kind="info")
 else:
-    try:
-        forms.toast(msg, title=TITLE)
-    except Exception:
-        pass
+    ui.toast("Added {} connected element(s)".format(len(new_ids)), msg.strip(), kind="ok")

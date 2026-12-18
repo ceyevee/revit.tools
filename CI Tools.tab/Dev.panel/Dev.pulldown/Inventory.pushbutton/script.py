@@ -12,6 +12,7 @@ import datetime
 from collections import defaultdict
 from System.Collections.Generic import List
 from pyrevit import revit, DB, forms, script
+import ci_ui
 
 TITLE = "Inventory"
 JOINT_PARAM = "eM_Service Type"
@@ -19,6 +20,7 @@ JOINT_PARAM = "eM_Service Type"
 uidoc = revit.uidoc
 doc = revit.doc
 output = script.get_output()
+ui = ci_ui.UI(TITLE, dev=True)
 
 
 def id_value(eid):
@@ -64,7 +66,7 @@ def get_connectors(element):
 
 config = DB.FabricationConfiguration.GetFabricationConfiguration(doc)
 if config is None:
-    forms.alert("No fabrication configuration is loaded in this model.", title=TITLE, exitscript=True)
+    ui.stop("No fabrication configuration is loaded in this model", kind="err")
 
 
 def conn_label(c):
@@ -338,4 +340,6 @@ finally:
 output.print_md("### Inventory saved")
 output.print_md("`{}`".format(path))
 output.print_md("`{}`".format(json_path))
-forms.alert("Saved the inventory to:\n{}\n{}\n\nSend me both files.".format(path, json_path), title=TITLE)
+if ui.message("Inventory saved", "{}\n{}\n\nSend me both files.".format(path, json_path),
+              kind="ok", buttons=["Open folder", "OK"]) == "Open folder":
+    ui.open_path(os.path.dirname(path))

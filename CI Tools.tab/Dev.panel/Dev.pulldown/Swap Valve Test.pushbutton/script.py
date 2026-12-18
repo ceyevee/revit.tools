@@ -13,9 +13,11 @@ import datetime
 import traceback
 from System.Collections.Generic import List
 from pyrevit import revit, DB, forms, script
+import ci_ui
 
 TITLE = "Swap Valve Test"
 TEST_BUILD = "test 10.1"
+ui = ci_ui.UI(TITLE, build=TEST_BUILD, dev=True)
 
 # ---- What to test -----------------------------------------------------------
 # Services in Chris's config (names as Revit lists them). Missing ones are reported and skipped.
@@ -130,9 +132,9 @@ def inch(ft):
 
 config = DB.FabricationConfiguration.GetFabricationConfiguration(doc)
 if config is None:
-    forms.alert("No fabrication configuration is loaded in this model.", title=TITLE, exitscript=True)
+    ui.stop("No fabrication configuration is loaded in this model", kind="err")
 if not os.path.isfile(SWAP_SCRIPT):
-    forms.alert("Can't find the Swap Valve script:\n" + SWAP_SCRIPT, title=TITLE, exitscript=True)
+    ui.stop("Can't find the Swap Valve script", SWAP_SCRIPT, kind="err")
 
 
 def conn_label(c):
@@ -225,7 +227,7 @@ if level_id is None or level_id == DB.ElementId.InvalidElementId:
     try:
         level_id = list(DB.FilteredElementCollector(doc).OfClass(DB.Level))[0].Id
     except Exception:
-        forms.alert("No level found in this model.", title=TITLE, exitscript=True)
+        ui.stop("No level found in this model", kind="err")
 
 failure_log = []
 
@@ -2071,6 +2073,9 @@ try:
 finally:
     f.close()
 
-forms.alert(u"{} of {} cases passed ({} test).{}\n\nReport saved (send me both files):\n{}\n{}".format(
-    passed, len(results), u"full" if FULL else u"quick", u" Cancelled early." if cancelled else u"",
-    path, jpath), title=TITLE)
+if ui.message(u"{} of {} cases passed".format(passed, len(results)),
+              u"{} test.{}\n\nReport saved (send me both files):\n{}\n{}".format(
+                  u"Full" if FULL else u"Quick", u" Cancelled early." if cancelled else u"", path, jpath),
+              kind="ok" if passed == len(results) and not cancelled else "warn",
+              buttons=[u"Open report", u"OK"]) == u"Open report":
+    ui.open_path(path)

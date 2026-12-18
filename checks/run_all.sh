@@ -13,6 +13,8 @@ echo "== IronPython 2.7 syntax"
 dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll syntax "${scripts[@]}" || status=1
 echo "== Revit API names"
 python3 -I checks/check_api.py "$api" "${scripts[@]}" || status=1
+echo "== Undefined names (pyflakes; reaches Revit-only code too)"
+python3 -I checks/check_names.py "${scripts[@]}" || status=1
 echo "== Window layouts (XAML)"
 python3 -I checks/check_xaml.py "${scripts[@]}" || status=1
 echo "== Ribbon layout (bundle.yaml layouts, titles, 96x96 icons)"
@@ -23,6 +25,9 @@ dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll run checks/sim/test_picker.
 echo "== Valve window code (Swap Valve PickerWindow, stand-in controls)"
 python3 checks/sim/test_window.py || status=1
 dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll run checks/sim/test_window.py || status=1
+echo "== CI Tools windows (lib/ci_ui.py, stand-in controls)"
+python3 checks/sim/test_ui.py || status=1
+dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll run checks/sim/test_ui.py || status=1
 echo "== Simulated run: Swap Valve Test (fab simulator, not Revit)"
 sv="CI Tools.tab/Dev.panel/Dev.pulldown/Swap Valve Test.pushbutton/script.py"
 pycheck="dotnet checks/PyCheck/bin/Release/net8.0/PyCheck.dll"

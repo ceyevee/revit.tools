@@ -4,8 +4,12 @@ __doc__ = ("Select one or more fabrication pipes first. Changes each pipe's free
            "to the connector named in TARGET_NAME. Pipes with both ends free or both "
            "ends connected are skipped and left selected.")
 
+__persistentengine__ = True     # pyRevit: keep the engine for the toast and the "Check these" window
+
 from System.Collections.Generic import List
-from pyrevit import revit, DB, forms, script
+from pyrevit import revit, DB, script
+import ci_ui
+from ci_connect import describe
 
 # ---- Settings ---------------------------------------------------------------
 # Exact connector name as shown in the Edit Part > Connectors dropdown.
@@ -17,6 +21,7 @@ TITLE = "Change Connector to Grooved End"
 uidoc = revit.uidoc
 doc = revit.doc
 output = script.get_output()
+ui = ci_ui.UI(__title__)
 
 
 def id_value(eid):
@@ -69,17 +74,10 @@ def fab_info(conn):
         return None
 
 
-def link(element):
-    try:
-        return output.linkify(element.Id)
-    except Exception:
-        return "ID {}".format(id_value(element.Id))
-
-
 # ---- Selection --------------------------------------------------------------
 sel_ids = list(uidoc.Selection.GetElementIds())
 if not sel_ids:
-    forms.alert("Select one or more fabrication pipes first.", title=TITLE, exitscript=True)
+    ui.stop("Select fabrication pipes first", "Then click {} again.".format(__title__))
 
 elements = [doc.GetElement(i) for i in sel_ids]
 elements = [e for e in elements if e is not None]
@@ -103,21 +101,21 @@ if not matches:
             shown += 1
     if not shown:
         output.print_md("(no connector group starting with '{}' was found)".format(group))
-    forms.alert("Couldn't find '{}' in the fabrication configuration.\n\n"
-                "Nearby connector names are printed in the output window. "
-                "Check the name in the script settings.".format(TARGET_NAME),
-                title=TITLE, exitscript=True)
+    ui.stop("Couldn't find '{}' in the fabrication configuration".format(TARGET_NAME),
+            "Nearby connector names are printed in the output window. "
+            "Check the name in the script settings.", kind="err")
 
 if len(matches) == 1:
     target_id = matches[0]
 else:
-    choices = dict(("{} (ID {})".format(display_label(config, cid), cid), cid)
-                   for cid in matches)
-    picked = forms.SelectFromList.show(sorted(choices.keys()), title=TITLE,
-                                       button_name="Apply to all", multiselect=False)
-    if not picked:
+    picked = ui.pick("Pick the end to use", sorted(matches, key=lambda cid: display_label(config, cid)),
+                     "{} match '{}' in the config. It applies to all {} selected.".format(
+                         len(matches), TARGET_NAME, len(elements)),
+                     button="Apply to all", label=lambda cid: display_label(config, cid),
+                     hint=lambda cid: "ID {}".format(cid))
+    if picked is None:
         script.exit()
-    target_id = choices[picked]
+    target_id = picked
 
 target_label = display_label(config, target_id)
 
@@ -178,24 +176,20 @@ if to_change:
 # ---- Report -----------------------------------------------------------------
 problems = skipped + failed
 
-output.print_md("## {}".format(TITLE))
-output.print_md("Target: **{}**".format(target_label))
-output.print_md("- Changed: **{}**".format(len(changed)))
-output.print_md("- Already set: **{}**".format(len(already)))
-output.print_md("- Skipped / failed: **{}**".format(len(problems)))
-if problems:
-    output.print_md("### Skipped or failed")
-    for e, reason in problems:
-        output.print_md("- {} ({}): {}".format(link(e), e.Category.Name if e.Category else "element", reason))
-
 # Leave the pipes that need attention selected.
 if problems:
     uidoc.Selection.SetElementIds(List[DB.ElementId]([e.Id for e, _ in problems]))
 
-msg = "{} changed to {}.".format(len(changed), target_label)
-if already:
-    msg += "\n{} already set.".format(len(already))
-if problems:
-    msg += "\n{} skipped or failed and are now selected (details in the output window).".format(
-        len(problems))
-forms.alert(msg, title=TITLE)
+head = "{} changed to {}".format(len(changed), target_label)
+more = "{} already set.".format(len(already)) if already else ""
+if not problems:
+    ui.toast(head, more, kind="ok")
+else:
+    rows = [{"kind": "warn", "badge": "Skipped", "title": describe(e),
+             "detail": "{} Id {}.".format(reason[0].upper() + reason[1:], id_value(e.Id)), "ids": [id_value(e.Id)]}
+            for e, reason in skipped]
+    rows += [{"kind": "err", "badge": "Failed", "title": describe(e),
+              "detail": "{} Id {}.".format(reason, id_value(e.Id)), "ids": [id_value(e.Id)]}
+             for e, reason in failed]
+    ui.check_list("{}, {} need a look".format(head, len(problems)), rows,
+                  sub=(more + " " if more else "") + "They are selected now. Click a row to zoom to one.")
