@@ -208,8 +208,9 @@ class FakeW(object):
         self.windows.append(w)
         return w
 
-    def send_esc(self):
+    def send_esc(self, hwnd=None):
         self.esc += 1
+        self.esc_to = hwnd
 
     def open_path(self, p):
         self.opened.append(p)
@@ -448,6 +449,8 @@ W.hooks[0](0, 0x0200, 0, 0, ref2)
 check("bar hook leaves other messages", ref2.Value is False)
 bw.FindName("bar_done").Click.fire(None, None)
 check("bar Done presses Esc", W.esc == 1 and bar.done)
+check("Done says it's finishing", bw.FindName("bar_prompt").Text == u"Finishing...")
+check("Done sends Esc to Revit's window", W.esc_to is not None)
 bar.close()
 check("bar close", bw.closed and "bar" not in ci_ui._live)
 

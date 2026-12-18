@@ -91,6 +91,11 @@ The repo root IS the extension folder: pyRevit clones it into
   Dev > UI Preview shows every window with sample text (nothing changes in the model).
 - Swap Valve build 22.6: same logic as 22.5, new windows: a toast per clicked swap, the click-mode bar, Check These
   window instead of the pyRevit output window (test hooks and `_T` results unchanged).
+- Swap Valve build 22.7 (Chris's first Revit look): Done on the bar didn't end click mode (VB AppActivate could
+  pick our own bar, so Esc went to it). Done now brings Revit's main window (uiapp.MainWindowHandle) forward with
+  ctypes SetForegroundWindow and presses Esc (keybd_event), SendKeys as fallback; the bar says "Finishing...".
+  Per-swap toasts only on an error (a side left open); clean swaps just count on the bar. A NEW button in a
+  pulldown appears only after a full Revit restart (Update/Reload aren't enough).
 - Swap Valve build 22 (2026-12-16): no modifier keys needed. Click with valves selected (model or schedule rows) =
   batch, one undo, the new-valve window once per system (cancel = that system's valves skipped), then click mode.
   Click with nothing selected = straight into click mode. Click mode: click valves (any system; a new system opens

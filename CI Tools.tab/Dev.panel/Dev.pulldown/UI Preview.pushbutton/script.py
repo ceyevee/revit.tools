@@ -76,7 +76,6 @@ def click_mode():
             count += 1
             picked.append(id_value(e.Id))
             bar.update(count, describe(e))
-            demo.toast(u"Picked", describe(e), kind="ok")
     finally:
         bar.close()
     me.message(u"Click mode ended after {} click(s)".format(count),
