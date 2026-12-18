@@ -22,3 +22,8 @@ Every push and pull request runs `checks/run_all.sh` on GitHub:
 1. Compiles every script with IronPython 2.7 (pyRevit's engine).
 2. Checks every Revit API name against Revit 2023, 2024, 2025 and 2026.
 3. Checks the ribbon layout: every button is listed where a `bundle.yaml` layout exists, and has a title and a 96x96 icon.
+4. Undefined names (pyflakes), the window rule (every window through `lib/ci_ui.py`), inline XAML.
+5. Runs the tests and the fab simulator (Swap Valve Test end to end) on IronPython 2.7 and CPython 3,
+   plus a fake Windows desktop for keyboard and focus code.
+
+For quick feedback while editing: `checks/run_all.sh --quick` (about 1 s). See [QUICKSTART.md](QUICKSTART.md).

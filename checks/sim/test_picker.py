@@ -166,6 +166,18 @@ lazy.add([E(HS, u"Valves", u"V1", 2, 0), E(DW, u"Valves", u"Ball Valve", 1, 0)])
 check("adding entries later skips duplicates", len(lazy.entries) == 2 and lazy.services == [HS, HP, DR, DW, HR],
       (len(lazy.entries), lazy.services))
 
+# Search only finds what the row SHOWS (Chris's UI Preview run 1: a search hit rows through the hidden
+# service text). Every word anywhere in the catalog is tried: each hit must have it in its name or palette.
+words = set()
+for e in cat.entries:
+    words.update(u" ".join([e.service, e.palette, e.name]).lower().split())
+hidden = []
+for w in sorted(words):
+    for e in cat.entries:
+        if vp.matches(e, w) and w not in u" ".join([e.name, e.palette]).lower():
+            hidden.append((w, e.name))
+check("every search hit shows the searched word (name or palette)", not hidden, hidden[:5])
+
 if fails:
     print("PICKER FAIL")
     for f in fails:

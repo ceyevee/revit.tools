@@ -3,6 +3,7 @@
 pyRevit extension ("CI Tools" ribbon tab) for MEP Fabrication piping and plumbing work in Revit.
 The repo root IS the extension folder: pyRevit clones it into
 `%APPDATA%\pyRevit\Extensions\CI Tools.extension`. Only `CI Tools.tab/` and `lib/` load in Revit (pyRevit puts `lib/` on the path of every button).
+START HERE: `QUICKSTART.md` (one-page map, setup, checks, gotchas, handoff list). Read it instead of exploring the repo.
 
 ## Owner and rules (Chris)
 - Plan first. Don't build or change tools until a plan is agreed and Chris says go. Small debug fixes to an existing button are fine.
@@ -35,6 +36,7 @@ The repo root IS the extension folder: pyRevit clones it into
   The tab's `bundle.yaml` layout sets panel order and the pulldown's sets its order. A layout HIDES any child it
   doesn't list: add every new panel/button to the layout of its container. `checks/check_ribbon.py` enforces this,
   plus a title and a 96x96 icon on every button. Dev tools go in the Dev pulldown, never on a work panel.
+  A NEW ribbon item shows only after Chris closes and reopens Revit (pyRevit Update/Reload aren't enough).
 - Icons: flat pyRevit style, gray #3a3f45 line art + one blue #1f74c8 accent; dev tools use orange #e07b24 (green
   check for tests). Source SVGs in `assets/icons/icon-source.html`; render with `node assets/icons/render_icons.js <out>`
   (96x96 transparent PNGs; ids map: assy=Assemblies, neigh=Neighbors, inv=Inventory, snap=Snapshot,
@@ -59,22 +61,8 @@ The repo root IS the extension folder: pyRevit clones it into
   plug/cap group, or move the rigid chain while attached so Revit stretches the pipe, else disconnect, align,
   stretch, connect) plus the part helpers it needs (get_connectors, axis_ends, service_type, join...). Revit API
   code: every model function takes `doc`, nothing keeps a document between runs. Swap Valve imports it (22.3).
-- Swap Valve build 22.4 (2026-12-17, agreed with Chris): join() is ConnectAndCouple ONLY (no ConnectTo fallback:
-  Revit adds the service's joint/coupling itself). A connect Revit refuses is NOT undone: connect_elements
-  returns ("open", msg), the parts stay moved/stretched, that connection stays open and goes in `problems`
-  (ids, what, why); the run keeps going. At the end, if anything is open or skipped, a pyRevit output window
-  (non-modal, movable) lists each with output.linkify (click = select + zoom). Test hook: `__ci_test__`
-  fail_other_side ids -> cx.test_fail_joins(2) (every join after the first fails); results in r["open"] and
-  T["problem_list"]. Test 9 adds the "open" case (2 valves, 1st refused, 2nd still swapped). Sim: quick 18, full 76.
-- Swap Valve build 22.5 (2026-12-17, from Revit run 8: 22.4 got 7/18): ConnectAndCouple returns FALSE when the
-  service puts nothing between two fittings (cap screw set to lug/flange valve, threaded plug or reducing coupling
-  to a valve). join() then connects directly with ConnectTo, but only if the ends already sit on each other
-  (mates_directly: same point, facing, same size); otherwise left open. fabsim's ConnectAndCouple models that
-  refusal (empty chain between two non-straight parts = False); without the fix the sim gets 5/18.
-- ML233E 1/32" gap (runs 7, 9): replacing a valve with a lug valve, Revit's ConnectAndCouple adds the bolt-up and
-  pushes the adapter + solder joint out 0.032 in without stretching the pipe; all still connected. Chris: "if it's
-  all connected, it's done" - no tool change. Test 10: a connected gap up to 1/16 in is a note, not a failure.
-  fabsim reproduces it (ML233E in CU Soldered, 604 adapter MPT end, rule (14,9), push without stretch).
+- Swap Valve build history (22 to 22.7), Swap Valve Test cases and Revit-confirmed facts: `docs/swap-valve.md`.
+  Read it before changing Swap Valve, ci_connect or the Swap Valve Test.
 - `checks/check_xaml.py`: inline WPF windows (`NAME_XAML = u"""..."""`) must be well-formed, every handler must exist,
   and every control name / style key the code looks up (`c("x")`, `FindName("x")`, `FindResource("x")`) must exist.
   `checks/check_names.py` (pyflakes) fails on undefined names anywhere, including Revit-only branches.
@@ -98,49 +86,9 @@ The repo root IS the extension folder: pyRevit clones it into
   toasts only for errors / an open side, plus one summary at the end of a run; list search matches the row
   name only (search_hints=True to include the gray line); click mode = bar with count + Done (presses Esc in
   Revit); every window falls back to plain pyRevit if ours fails.
-- Swap Valve build 22.6: same logic as 22.5, new windows: a toast per clicked swap, the click-mode bar, Check These
-  window instead of the pyRevit output window (test hooks and `_T` results unchanged).
-- Swap Valve build 22.7 (Chris's first Revit look): Done on the bar didn't end click mode (VB AppActivate could
-  pick our own bar, so Esc went to it). Done now brings Revit's main window (uiapp.MainWindowHandle) forward with
-  ctypes SetForegroundWindow and presses Esc (keybd_event), SendKeys as fallback; the bar says "Finishing...".
-  Per-swap toasts only on an error (a side left open); clean swaps just count on the bar. A NEW button in a
-  pulldown appears only after a full Revit restart (Update/Reload aren't enough).
-- Swap Valve build 22 (2026-12-16): no modifier keys needed. Click with valves selected (model or schedule rows) =
-  batch, one undo, the new-valve window once per system (cancel = that system's valves skipped), then click mode.
-  Click with nothing selected = straight into click mode. Click mode: click valves (any system; a new system opens
-  the window once), each its own undo, Esc stops; skipped in schedule views (Revit can't pick there). Every swap is
-  automatic: auto side (never the free plug side; fixed beats pipe), matched rotation, no orientation window; a swap
-  that doesn't connect rolls back and is left selected. Report file only when something fails or is skipped.
-  The window highlights the newest recent valve of that system (Enter places it); recent list in
-  `%APPDATA%\CI Tools\SwapValve recent.json`. Shift+click = last valve of that system, Ctrl+click = old list (optional).
-  Test hooks: `__ci_test__` select / loop_ids / schedule / recent / repeat_last; results come back in
-  results / skipped / looped / shown / pick_systems.
-- Swap Valve build 22.1 (2026-12-16, from Chris's hands-on test): the system is eM_Service Abbreviation EXACTLY
-  (e.g. CHWR), falling back to the first word of the service name; services match by that whole word, never
-  "contains" (DHW vs DHWR, HWS vs HHWS). A part's ServiceName in Revit is SHORT ("CHWR (CU ...)"), the config's
-  service Name is "Mechanical Piping: CHWR (CU ...)": compare with vp.same_service / short_name. Only the
-  services of the systems being swapped are read (ValveList), the rest only for "All services". A valve is its
-  two in-line ends (inline_pair): an extra side port (Milwaukee ML233E lug valve: 1 in, type None) is ignored
-  if open, and the valve is skipped if it's connected. Every fab part's Name is "Default": use describe().
-  A pinned dead-end plug/cap is unpinned, slid, pinned again. A valve with nothing connected is swapped in
-  place (centered, roll matched with ElementTransformUtils.RotateElement). Skips show an OK box (toasts may
-  never appear on Chris's PC). Shift/Ctrl modifiers removed.
-- Swap Valve build 22.2 (2026-12-17, Chris picked mockup v5): restyled light window (red bold underlined caps
-  heading, system/service chips, search box with hint, service dropdown in short names, switch for "every part",
-  count, rows with service headings + counts, name and palette line, blue Place button). Search matches the valve
-  NAME and PALETTE only, never the service ("Nibco" = Nibco valves), and while typing it searches every service in
-  the dropdown (the picked one first). Rows are built in code (vp.layout); `checks/sim/test_window.py` runs the
-  window class against stand-in controls on both engines.
-- Swap Valve Test cases (test 8): same/ends/cross/reducer, plug and cap on a tee branch (+ one with the plug
-  pinned), rotation 0/45/90/180, side-port valve both ways + one with its side port connected (clicked, must be
-  skipped; not run if Revit won't connect to the port), a valve with nothing connected, tag check on every
-  single case, a window check on every case (opens on the valve's own service, only its system), and three
-  multi-valve cases (schedule batch, batch then clicks, clicks from nothing selected). Test clicks go through
-  the real click filter. Sim counts (test 8): quick 17, full 75. The sim uses Revit's short ServiceName.
-- Confirmed in Revit 2024 (run 5, build 21.1): GetTransform shows roll; RotateConnectedPartByConnector's sign is
-  opposite to ours (Swap Valve measures and corrects either way); a leader tag's head lands away from the point
-  given to IndependentTag.Create, so set TagHeadPosition after creating.
-- Run everything: `checks/run_all.sh` (needs .NET 8 and Python 3). CI runs the same on every push and PR.
+- Checks: `checks/run_all.sh --quick` (about 1 s, CPython + IronPython syntax) after each edit; `checks/run_all.sh`
+  (full, both engines, about 12 s) once before the PR. CI runs the full set on every push and PR. The run ends with
+  REVIT NOTES (`checks/revit_notes.py`): copy them into the PR and the handoff (restart vs Reload vs Update).
 
 ## Git
 - Work on a branch, open a PR, and Chris merges. Never push to `main` directly.

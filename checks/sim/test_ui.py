@@ -42,6 +42,11 @@ ents = [(u"Weld (ID 12)", u"Butt weld", 12), (u"Weld Socket (ID 31)", u"Socket w
 check("filter", [e[2] for e in ut.filter_items(ents, u"socket")] == [31])
 check("filter skips hints", ut.filter_items(ents, u"butt") == [])
 check("filter hints on request", [e[2] for e in ut.filter_items(ents, u"butt", hints=True)] == [12])
+# Search only finds what the row SHOWS: try every word of every label and hint; each hit must show it.
+sample = ents + [(u"Nibco T-585", u"CHWR (CU Soldered Nibco)", 1), (u"Valve 2", u"CHWR (CU Soldered Nibco)", 2)]
+seen_words = set(u" ".join(a + u" " + b for a, b, _ in sample).lower().split())
+hidden = [(w, e[0]) for w in sorted(seen_words) for e in ut.filter_items(sample, w) if w not in e[0].lower()]
+check("every pick search hit shows the word in its row", not hidden, hidden[:5])
 check("bar empty", ut.bar_parts(u"Click a valve", 0, None) == (u"Click a valve", u"", u""))
 check("bar count", ut.bar_parts(u"Click", 3, u"Nibco")[1:] == (u"3", u"swapped \u00b7 last: Nibco"))
 rows = ut.check_rows([{"kind": "err", "badge": "left open", "title": "A", "ids": [5, None]},
@@ -520,6 +525,56 @@ try:
     check("stop exits", False)
 except SystemExit:
     pass
+
+# ---- fake Win32 desktop: does Done's Esc really reach Revit? ------------------------------------
+# Keys go to the FOREGROUND window. 22.6 pressed Esc while our bar could be in front, so click mode
+# never ended in Revit (the stand-in above only counted the call). Here the real _Wpf.send_esc runs
+# against fake_win32 with the bar in front, and the key must land on Revit's main window.
+import fake_win32
+REVIT, BAR = 1001, 2002
+
+
+class FakeApp(object):
+    class uiapp(object):
+        MainWindowHandle = fake_win32.IntPtr(REVIT)
+
+
+class RealEscW(FakeW):
+    def send_esc(self, hwnd=None):
+        self.esc += 1
+        self.esc_to = hwnd
+        return ci_ui._Wpf.__dict__["send_esc"](self, hwnd)      # the real code, not a stand-in
+
+
+real_ctypes = sys.modules.get("ctypes")
+real_revit = ci_ui._revit
+try:
+    desk = fake_win32.Desktop({REVIT: "Revit", BAR: "CI Tools bar"}, foreground=BAR)
+    sys.modules["ctypes"] = desk.ctypes()
+    ci_ui._revit = lambda: FakeApp
+    W = RealEscW()
+    W.diag = NS("diag", Process=NS("Process", GetCurrentProcess=lambda: NS("p", MainWindowHandle=fake_win32.IntPtr(BAR))))
+    use(W)
+    bar = ui.click_bar(u"Click a valve")
+    W.windows[-1].FindName("bar_done").Click.fire(None, None)
+    check("Done: Esc lands on Revit, not on our bar", desk.keys == [(0x1B, REVIT)],
+          [(k, desk.name(h)) for k, h in desk.keys])
+    check("Done: Revit is in front afterwards", desk.foreground == REVIT, desk.name(desk.foreground))
+    bar.close()
+
+    # The 22.6 mistake, replayed: asking the process for "its" window can hand back our own bar.
+    desk2 = fake_win32.Desktop({REVIT: "Revit", BAR: "CI Tools bar"}, foreground=BAR)
+    sys.modules["ctypes"] = desk2.ctypes()
+    ci_ui._revit = lambda: None
+    ci_ui._Wpf.__dict__["send_esc"](W, ci_ui._revit_hwnd())
+    check("model catches the 22.6 bug (Esc to the bar)", desk2.keys == [(0x1B, BAR)],
+          [(k, desk2.name(h)) for k, h in desk2.keys])
+finally:
+    ci_ui._revit = real_revit
+    if real_ctypes is None:
+        sys.modules.pop("ctypes", None)
+    else:
+        sys.modules["ctypes"] = real_ctypes
 
 if fails:
     for f in fails:
