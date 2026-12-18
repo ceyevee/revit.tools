@@ -593,9 +593,10 @@ class UI(object):
         self._run(w, c, [u"Cancel"] if cancel else [])
         return picked["label"]
 
-    def pick(self, msg, items, body=None, button=u"OK", label=None, hint=None, kind="ask"):
+    def pick(self, msg, items, body=None, button=u"OK", label=None, hint=None, kind="ask", search_hints=False):
         """A searchable list; returns the item picked (Enter, double-click or the button), or None.
-        label(item) / hint(item): the row's text and its gray second line."""
+        label(item) / hint(item): the row's text and its gray second line. The search matches the row's
+        text only, unless search_hints=True."""
         head, body = ut.split_message(msg, body)
         label = label or ut.label_of
         entries = [(label(x), (hint(x) if hint else u"") or u"", x) for x in items]
@@ -612,7 +613,7 @@ class UI(object):
             def fill(query):
                 del shown[:]
                 lst.Items.Clear()
-                for e in ut.filter_items(entries, query):
+                for e in ut.filter_items(entries, query, search_hints):
                     shown.append(e)
                     it = W.ctl.ListBoxItem()
                     sp = W.ctl.StackPanel()

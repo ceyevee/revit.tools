@@ -85,9 +85,11 @@ def matches(query, *texts):
     return all(w in hay for w in words)
 
 
-def filter_items(entries, query):
-    """entries: [(label, hint, item)] -> the ones whose label or hint matches the query."""
-    return [e for e in entries if matches(query, e[0], e[1])]
+def filter_items(entries, query, hints=False):
+    """entries: [(label, hint, item)] -> the ones whose label matches the query. The gray hint line
+    (often the service) is searched only with hints=True: "nibco" finds Nibco valves, not every valve
+    in a "... Nibco" service."""
+    return [e for e in entries if matches(query, e[0], e[1] if hints else u"")]
 
 
 def bar_parts(prompt, count, last):
