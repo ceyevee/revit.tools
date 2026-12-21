@@ -1,6 +1,6 @@
 # CI Tools quickstart (read this instead of exploring)
 
-One page: where things are, how to check, what bites. Rules and Chris's decisions are in `CLAUDE.md`.
+Read `ceyevee/MASTER-KNOWLEDGE-BASE` on `main` starting with `Shared/Start.md` for Chris's rules and decisions. Use `CLAUDE.md` for technical guidance.
 Current: Swap Valve build 22.8 (PR 24, Revit OK 2026-12-21). Shared status for Claude and Codex: ceyevee/MASTER-KNOWLEDGE-BASE `Shared/Revit.md`.
 
 ## 0. Set up and check (cloud session)
