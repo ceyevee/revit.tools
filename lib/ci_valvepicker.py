@@ -5,6 +5,7 @@ The Swap Valve script fills the catalog from the fab config and draws the window
 import io
 import json
 import os
+import re
 
 RECENT_MAX = 10
 VALVE_WORD = "valve"            # palette or button name contains this -> it's a valve
@@ -195,6 +196,30 @@ def count_text(catalog, service_choice, query=u"", valves_only=True, search_serv
     return u"{} of {} {}".format(shown, total, word)
 
 
+SCHEDULE_TITLES = (u"Model", u"Manufacturer", u"Type", u"Service", u"Palette")
+SCHEDULE_WIDTHS = (13, 17, 31, 27, 12)
+# Only split known standalone catalog tokens. Never derive a brand from a service name.
+_BRANDS = (u"Nibco", u"Milwaukee", u"Apollo", u"Aquanomix", u"Viega")
+_MODEL = re.compile(r"^(?:ML[0-9]{3}[A-Z]?|UPBA[0-9]{3}|BA-[0-9]{3}|LD-[0-9]{4}|"
+                    r"AX2WV|77-200|(?:PC|T|S)-585-70|GD-4765|T-480-Y|VIC-300|No[.]2973)$", re.I)
+
+
+def schedule_cells(entry):
+    """Display only. Preserve ambiguous text, sizes, end types and the original catalog key."""
+    name = entry.name
+    words = name.split()
+    dash = u"\u2014"
+    brand = model = dash
+    if words and words[0].lower() in [b.lower() for b in _BRANDS]:
+        brand = words.pop(0)
+    models = [w for w in words if _MODEL.match(w)]
+    if len(models) == 1:
+        model = models[0]
+        words.remove(model)
+    kind = u" ".join(words) if model != dash or brand != dash else name
+    return (model, brand, kind or name, short_name(entry.service), entry.palette or dash)
+
+
 def layout(row_list):
     """The window's view of rows(): a list of dicts, one per row, same order and length.
     header: {"kind": "header", "title", "count"}; valve: {"kind": "item", "name", "sub", "entry", "recent"}."""
@@ -206,7 +231,7 @@ def layout(row_list):
                 title = u"RECENT"
             else:
                 title = text.replace(u"── ", u"").replace(u" ──", u"").upper()
-            head = {"kind": "header", "title": title, "count": 0}
+            head = {"kind": "header", "title": title, "count": 0, "recent_group": text == HEADER_RECENT}
             out.append(head)
             continue
         recent = text.startswith(RECENT_MARK)

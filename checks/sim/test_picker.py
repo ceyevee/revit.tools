@@ -178,6 +178,18 @@ for w in sorted(words):
             hidden.append((w, e.name))
 check("every search hit shows the searched word (name or palette)", not hidden, hidden[:5])
 
+for label, expected in [
+        (u"Milwaukee Butterfly Valve ML233E (LUG)", (u"ML233E", u"Milwaukee", u"Butterfly Valve (LUG)")),
+        (u"Nibco T-585-70 Ball Valve", (u"T-585-70", u"Nibco", u"Ball Valve")),
+        (u"LD-2000 Butterfly Valve", (u"LD-2000", u"\u2014", u"Butterfly Valve")),
+        (u"Unknown 2-Piece 600 WOG", (u"\u2014", u"\u2014", u"Unknown 2-Piece 600 WOG")),
+        (u"BA-400 ML233E Valve", (u"\u2014", u"\u2014", u"BA-400 ML233E Valve"))]:
+    entry = E(HS, u"Valves", label, 2, 0)
+    old_key = entry.key
+    cells = vp.schedule_cells(entry)
+    check("display fields " + label, cells == expected + (vp.short_name(HS), u"Valves"), cells)
+    check("unchanged catalog identity", entry.name == label and entry.key == old_key)
+
 if fails:
     print("PICKER FAIL")
     for f in fails:
