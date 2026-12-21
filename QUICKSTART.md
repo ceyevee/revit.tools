@@ -5,7 +5,7 @@ Current: Swap Valve build 22.8 (PR 24, Revit OK 2026-12-21). Shared status for C
 
 ## 0. Set up and check (cloud session)
 ```bash
-command -v dotnet || sudo apt-get install -y -qq dotnet-sdk-8.0   # setup script normally did this; dot.net is blocked
+command -v dotnet || sudo apt-get install -y -qq dotnet-sdk-8.0   # Claude cloud: setup script normally did this (dot.net is blocked there)
 python3 -c "import pyflakes" 2>/dev/null || pip install -q pyflakes
 checks/run_all.sh --quick     # ~1 s: every static check + all tests and sims on CPython, IronPython syntax compile
 checks/run_all.sh             # ~12 s warm: the full set on IronPython 2.7.12 too. Once, before the PR. CI = this.

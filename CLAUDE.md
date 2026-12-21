@@ -91,7 +91,9 @@ START HERE: `QUICKSTART.md` (one-page map, setup, checks, gotchas, handoff list)
   REVIT NOTES (`checks/revit_notes.py`): copy them into the PR and the handoff (restart vs Reload vs Update).
 
 ## Git
-- Chris also works in OpenAI Codex ("Astra"). Both assistants follow this file, QUICKSTART.md and the shared notes in
-  ceyevee/MASTER-KNOWLEDGE-BASE (Shared/Revit.md). Update Shared/Revit.md when a build or test result changes.
+- Chris also works in OpenAI Codex ("Astra"). Rules and decisions for every assistant live in ceyevee/MASTER-KNOWLEDGE-BASE
+  (Shared/Start.md, Shared/Preferences.md); they win over this file. This file and QUICKSTART.md are technical guidance.
+  Status: Shared/Revit.md (+ Shared/revit/). Update it when a build or test result changes.
+- Every push to this repo needs Chris's approval for that specific push (show changed paths + a short diff first).
 - Restore points are branches `swap-valve-b<build>-confirmed` (tags/releases are blocked), one per build Chris confirms in Revit.
 - Work on a branch, open a PR, and Chris merges. Never push to `main` directly.
