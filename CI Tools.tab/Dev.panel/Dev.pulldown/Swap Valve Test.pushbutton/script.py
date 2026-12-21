@@ -12,7 +12,7 @@ import time
 import datetime
 import traceback
 from System.Collections.Generic import List
-from pyrevit import revit, DB, forms, script
+from pyrevit import revit, DB, forms
 import ci_ui
 
 TITLE = "Swap Valve Test"
@@ -161,11 +161,6 @@ def em_type(part):
     except Exception:
         pass
     return None
-
-
-def is_jointish(part):
-    t = (stype(part) or "").lower()
-    return t in JOINT_TYPES
 
 
 def describe(part):

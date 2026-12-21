@@ -1,7 +1,7 @@
 """Tiny stand-in for the Revit fabrication API, good enough to run CI Tools scripts end to end
 outside Revit. It is NOT Revit: it catches script errors and logic slips, not Revit behavior."""
 from __future__ import print_function
-import copy, math
+import math
 from Autodesk.Revit.DB.Events import FailuresProcessingEventArgs as _FPArgsBase
 
 TOL = 1e-6
@@ -56,6 +56,14 @@ class Enum(object):
     __str__ = __repr__
 
 
+class ConnectorDomainType(object):
+    Undefined = Enum("Undefined")
+
+
+class ConnectorProfileType(object):
+    Invalid = Enum("Invalid")
+
+
 class ConnectorType(object):
     Physical = Enum("Physical"); Logical = Enum("Logical")
 
@@ -102,11 +110,7 @@ class Connector(object):
     @property
     def Width(s): return s.Radius * 2
     def GetFabricationConnectorInfo(s):
-        c = s
-        class Info(object):
-            BodyConnectorId = c._body
-            IsBodyConnectorLocked = False
-        return Info()
+        return _ConnInfo(s)
     def ConnectTo(s, o):
         if s.Origin.DistanceTo(o.Origin) > 0.002:
             raise Exception("The connectors are not at the same location")
@@ -115,6 +119,15 @@ class Connector(object):
     def DisconnectFrom(s, o):
         if o in s.refs: s.refs.remove(o)
         if s in o.refs: o.refs.remove(s)
+
+
+class _ConnInfo(object):
+    """Like Revit's FabricationConnectorInfo: setting BodyConnectorId changes the part's end."""
+    def __init__(s, c): s._c = c; s.IsBodyConnectorLocked = False
+    @property
+    def BodyConnectorId(s): return s._c._body
+    @BodyConnectorId.setter
+    def BodyConnectorId(s, v): s._c._body = v
 
 
 class ConnMgr(object):
@@ -314,7 +327,6 @@ class FabricationPart(object):
             a.Origin = a.Origin.Subtract(a._z.Multiply(total))
         prev = b
         p = b.Origin
-        z = b._z
         for btn in chain:
             part = FabricationPart(doc, btn, b.Radius * 2)
             FabricationPart.AlignPartByConnectors(doc, part._conns[0], prev, 0.0)
@@ -446,7 +458,7 @@ CONN_NAMES = {1: ("Grooved Ends", "Grooved End"), 2: ("Victaulic Ends", "Vic Gro
               7: ("Viega", "VIE_ProPress-Socket"), 8: ("Brass Female Pipe Threads", "Hex End Female Pipe Thread"),
               9: ("Lug Patterns", "150# Lug Pattern"), 11: ("Grooved Ends", "Copper Grooved End"),
               12: ("Buttweld Ends", "Bevel End 37.5"), 13: ("Viega", "VIE_ProPress-Socket XL"),
-              14: ("Threaded Ends", "Male Pipe Thread"), 0: ("", "None"),
+              14: ("Threaded Ends", "Male Pipe Thread"), 15: ("Weld Ends", "Bevel End 37.5"), 0: ("", "None"),
               50: ("Fitting", "Matching End")}
 TYPE_NAMES = {1: "Pipework", 2: "Valve", 3: "Joint", 4: "Coupling", 6: "Weld"}
 KIND_TYPE = {"straight": 1, "valve": 2, "valve3": 2, "joint": 3, "coupling": 4, "reducer": 1, "bolts": 1,
@@ -460,6 +472,7 @@ class Config(object):
     def GetServiceTypeName(s, i): return TYPE_NAMES[i]
     def GetFabricationConnectorGroup(s, c): return CONN_NAMES[c][0]
     def GetFabricationConnectorName(s, c): return CONN_NAMES[c][1]
+    def GetAllFabricationConnectorDefinitions(s, domain, profile): return sorted(CONN_NAMES)
 
 
 # Added parts, from Chris's Revit 2024 runs (Swap Valve Test runs 1 and 2, 2026-12-15).
@@ -649,7 +662,7 @@ class Doc(object):
     def _snapshot(s):
         data = {}
         for k, e in s._els.items():
-            data[k] = (e.Pinned, [(c, c.Origin, c._z, c.Radius, list(c.refs)) for c in e._conns],
+            data[k] = (e.Pinned, [(c, c.Origin, c._z, c.Radius, list(c.refs), c._body) for c in e._conns],
                        dict((n, p.v) for n, p in e._params.items()), (e._o, e._X, e._Y, e._Z))
         tags = dict((k, t._state()) for k, t in s._tags.items())
         return {"els": dict(s._els), "next": s._state["next"], "data": data, "tags": dict(s._tags),
@@ -663,8 +676,8 @@ class Doc(object):
             e.Pinned = pinned
             e._deleted = False
             e._o, e._X, e._Y, e._Z = frame
-            for c, o, z, r, refs in conns:
-                c.Origin, c._z, c.Radius, c.refs = o, z, r, list(refs)
+            for c, o, z, r, refs, body in conns:
+                c.Origin, c._z, c.Radius, c.refs, c._body = o, z, r, list(refs), body
             for n, v in params.items():
                 e._params[n].v = v
     def _fire_failures(s):

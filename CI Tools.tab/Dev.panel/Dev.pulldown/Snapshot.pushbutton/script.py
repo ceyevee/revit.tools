@@ -6,7 +6,6 @@ __doc__ = ("Records the selected parts and the parts connected to them (ids, len
 
 import os
 import datetime
-from System.Collections.Generic import List
 from pyrevit import revit, DB, script
 import ci_ui
 
