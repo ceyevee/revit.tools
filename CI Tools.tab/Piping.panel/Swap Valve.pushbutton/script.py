@@ -26,7 +26,7 @@ from ci_connect import (JOINT_PARAM, SERVICE_TYPE_RULES, MAX_JOINT_CHAIN, LATERA
 
 # ---- Settings ---------------------------------------------------------------
 TITLE = "Swap Valve"
-BUILD = "build 22.7 (Done on the click bar ends click mode; a toast per swap only on an error)"
+BUILD = "build 22.8 (Schedule picker with Recently Used)"
 ABBR_PARAM = "eM_Service Abbreviation"   # the system, exactly (e.g. "CHWR")
 SIZE_TOL_FT = 0.002               # diameters closer than this (feet) count as the same size
 VALVE_WORD = "valve"              # a part/button with this word in its description or palette is a valve
@@ -790,7 +790,7 @@ class ValveList(object):
 PICKER_XAML = u"""
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Swap Valve" Width="1100" Height="860" FontSize="18" FontFamily="Segoe UI"
+        Title="Swap Valve" Width="1100" Height="760" MinWidth="820" MinHeight="540" FontSize="18" FontFamily="Segoe UI"
         Background="#F5F6F8" Foreground="#1D2330"
         WindowStartupLocation="CenterScreen" ShowInTaskbar="False">
   <Window.Resources>
@@ -848,8 +848,8 @@ PICKER_XAML = u"""
       </Setter>
     </Style>
     <Style x:Key="Row" TargetType="ListBoxItem">
-      <Setter Property="Margin" Value="8,2"/>
-      <Setter Property="Padding" Value="14,8"/>
+      <Setter Property="Margin" Value="8,1"/>
+      <Setter Property="Padding" Value="10,5"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="Template">
         <Setter.Value>
@@ -889,8 +889,8 @@ PICKER_XAML = u"""
             Padding="28,18,28,16">
       <StackPanel>
         <TextBlock Text="REPLACING" FontSize="13" FontWeight="Bold" Foreground="{StaticResource Muted}"/>
-        <TextBlock x:Name="t_info" FontSize="24" FontWeight="ExtraBold" Foreground="#E53935"
-                   TextDecorations="Underline" TextWrapping="Wrap" Margin="0,6,0,12"/>
+        <TextBlock x:Name="t_info" FontSize="19" FontWeight="SemiBold" Foreground="#19314A"
+                   TextWrapping="Wrap" Margin="0,4,0,7"/>
         <WrapPanel x:Name="p_chips"/>
       </StackPanel>
     </Border>
@@ -951,8 +951,17 @@ PICKER_XAML = u"""
       </DockPanel>
       <Border Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3" CornerRadius="10" Background="White"
               BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="0,6">
-        <ListBox x:Name="l_items" BorderThickness="0" Background="Transparent"
-                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" MouseDoubleClick="on_place"/>
+        <DockPanel>
+          <Border DockPanel.Dock="Top" Background="#E4EDF6" Padding="0,7">
+            <DockPanel>
+              <Border DockPanel.Dock="Right" Width="{x:Static SystemParameters.VerticalScrollBarWidth}"/>
+              <Border x:Name="schedule_head" Margin="22,0,18,0"/>
+            </DockPanel>
+          </Border>
+          <ListBox x:Name="l_items" BorderThickness="0" Padding="0" Background="Transparent"
+                   ScrollViewer.VerticalScrollBarVisibility="Visible"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" MouseDoubleClick="on_place"/>
+        </DockPanel>
       </Border>
     </Grid>
   </DockPanel>
@@ -972,7 +981,7 @@ def size_text(inches_value):
 
 
 class PickerWindow(forms.WPFWindow):
-    """The new-valve window (build 22.2 look, Chris picked mockup v5 on 2026-12-17)."""
+    """Schedule picker, design 03. The header stays outside the selectable list."""
     def __init__(self, valve_list, recent, choices, system, info):
         forms.WPFWindow.__init__(self, PICKER_XAML, literal_string=True)
         self.valve_list = valve_list
@@ -982,6 +991,8 @@ class PickerWindow(forms.WPFWindow):
         self.chosen = None
         self.rows = []
         self.ready = False
+        self.schedule_head.Child = ci_ui.schedule_grid(
+            Windows, Controls, vp.SCHEDULE_TITLES, vp.SCHEDULE_WIDTHS, heading=True)
         self.t_info.Text = info.get("title", u"")
         for text, strong in info.get("chips", []):
             if text:
@@ -1010,7 +1021,7 @@ class PickerWindow(forms.WPFWindow):
         t.Text = text
         t.FontSize = 14
         if strong:
-            b.Background = self._brush("#E53935")
+            b.Background = self._brush("#1F74C8")
             t.Foreground = self._brush("#FFFFFF")
             t.FontWeight = Windows.FontWeights.Bold
         else:
@@ -1022,7 +1033,7 @@ class PickerWindow(forms.WPFWindow):
         p = Controls.StackPanel()
         p.Orientation = Controls.Orientation.Horizontal
         t = Controls.TextBlock()
-        t.Text = row["title"]
+        t.Text = u"Recently Used" if row.get("recent_group") else row["title"]
         t.FontSize = 12.5
         t.FontWeight = Windows.FontWeights.Bold
         t.Foreground = self._brush("#6B7585")
@@ -1045,58 +1056,11 @@ class PickerWindow(forms.WPFWindow):
         return item
 
     def _valve(self, row):
-        g = Controls.Grid()
-        for w in (Windows.GridLength.Auto, Windows.GridLength(1, Windows.GridUnitType.Star), Windows.GridLength.Auto):
-            cd = Controls.ColumnDefinition()
-            cd.Width = w
-            g.ColumnDefinitions.Add(cd)
-        dot = Controls.Border()
-        dot.Width = dot.Height = 30
-        dot.CornerRadius = Windows.CornerRadius(15)
-        dot.Background = self._brush("#1F74C8" if row["recent"] else "#EEF1F5")
-        dot.Margin = Windows.Thickness(0, 0, 14, 0)
-        dot.VerticalAlignment = Windows.VerticalAlignment.Center
-        mark = Controls.TextBlock()
-        mark.Text = u"\u2605" if row["recent"] else u"\u25C9"
-        mark.FontSize = 15
-        mark.Foreground = self._brush("#FFFFFF" if row["recent"] else "#7A8699")
-        mark.HorizontalAlignment = Windows.HorizontalAlignment.Center
-        mark.VerticalAlignment = Windows.VerticalAlignment.Center
-        dot.Child = mark
-        g.Children.Add(dot)
-        words = Controls.StackPanel()
-        name = Controls.TextBlock()
-        name.Text = row["name"]
-        name.FontWeight = Windows.FontWeights.SemiBold
-        name.TextTrimming = Windows.TextTrimming.CharacterEllipsis
-        sub = Controls.TextBlock()
-        sub.Text = row["sub"]
-        sub.FontSize = 13
-        sub.Foreground = self._brush("#6B7585")
-        words.Children.Add(name)
-        words.Children.Add(sub)
-        Controls.Grid.SetColumn(words, 1)
-        g.Children.Add(words)
+        entry = row["entry"]
         item = Controls.ListBoxItem()
         item.Style = self.FindResource("Row")
-        item.Content = g
-        # 'Enter' badge on the highlighted row
-        badge = Controls.Border()
-        badge.CornerRadius = Windows.CornerRadius(5)
-        badge.Background = self._brush("#1F74C8")
-        badge.Padding = Windows.Thickness(9, 2, 9, 3)
-        badge.VerticalAlignment = Windows.VerticalAlignment.Center
-        bt = Controls.TextBlock()
-        bt.Text = u"Enter \u21b5"
-        bt.FontSize = 12
-        bt.Foreground = self._brush("#FFFFFF")
-        badge.Child = bt
-        bind = Windows.Data.Binding("IsSelected")
-        bind.Source = item
-        bind.Converter = Controls.BooleanToVisibilityConverter()
-        badge.SetBinding(Windows.UIElement.VisibilityProperty, bind)
-        Controls.Grid.SetColumn(badge, 2)
-        g.Children.Add(badge)
+        item.Content = ci_ui.schedule_grid(Windows, Controls, vp.schedule_cells(entry), vp.SCHEDULE_WIDTHS)
+        item.ToolTip = u"{}\n{} / {}".format(entry.name, entry.service, entry.palette)
         return item
 
     def refresh(self):

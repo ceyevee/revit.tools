@@ -13,6 +13,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.join(here, "..", "..")
 sys.path.insert(0, os.path.join(root, "lib"))
 import ci_valvepicker as vp
+import ci_ui
 
 SCRIPT = os.path.join(root, "CI Tools.tab", "Piping.panel", "Swap Valve.pushbutton", "script.py")
 src = io.open(SCRIPT, encoding="utf-8").read().replace(u"\r\n", u"\n")
@@ -59,6 +60,7 @@ class ListBox(Any):
 
 class FakeWPF(object):
     def __init__(self, xaml, literal_string=False):
+        self.schedule_head = Any("schedule_head")
         self.t_info = Any("t_info")
         self.p_chips = Panel("p_chips")
         self.c_service = Any("c_service")
@@ -85,6 +87,19 @@ def first_line(ex):
 
 ns = {"PICKER_XAML": u"", "vp": vp, "forms": Any("forms"), "Windows": Any("Windows"), "Controls": Any("Controls"),
       "Media": Any("Media"), "first_line": first_line, "_u": lambda v: u"{}".format(v)}
+class FakeGrid(Panel):
+    def __init__(self):
+        Panel.__init__(self, "grid")
+        self.ColumnDefinitions = Items()
+
+    @staticmethod
+    def SetColumn(cell, index):
+        cell.col = index
+
+
+ns["ci_ui"] = ci_ui
+ns["Controls"].Grid = FakeGrid
+ns["Controls"].StackPanel = lambda: Panel("stack")
 ns["forms"].WPFWindow = FakeWPF
 exec(compile(part, SCRIPT, "exec"), ns)
 PickerWindow = ns["PickerWindow"]
@@ -137,6 +152,14 @@ def names(win):
     return [r[1].name for r in win.rows if r[1] is not None]
 
 
+check("fixed headings", [c.Text for c in w.schedule_head.Child.Children] ==
+      [u"Model", u"Manufacturer", u"Type", u"Service", u"Palette"])
+check("recent label", w.l_items.Items[0].Content.Children[0].Text == u"Recently Used")
+for idx, (_, entry) in enumerate(w.rows):
+    if entry is not None:
+        cells = w.l_items.Items[idx].Content.Children
+        check("schedule order", [c.col for c in cells] == list(range(5)))
+        check("row identity", tuple(c.Text for c in cells) == vp.schedule_cells(entry))
 check("heading text", w.t_info.Text == info["title"], w.t_info.Text)
 check("empty chips left out", len(w.p_chips.Children) == 2, len(w.p_chips.Children))
 check("dropdown shows short names, own service first, All services last",

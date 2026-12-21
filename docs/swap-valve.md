@@ -61,3 +61,14 @@ Swap Valve, `lib/ci_connect.py` or the Swap Valve Test button.
 - Confirmed in Revit 2024 (run 5, build 21.1): GetTransform shows roll; RotateConnectedPartByConnector's sign is
   opposite to ours (Swap Valve measures and corrects either way); a leader tag's head lands away from the point
   given to IndependentTag.Create, so set TagHeadPosition after creating.
+
+## 22.8 schedule picker (2026-12-21, proposed)
+
+Chris approved design 03. The fixed columns are Model, Manufacturer, Type, Service and Palette.
+Recently Used and service groups share the same layout. No row icons. The original button name
+and full service are on the tooltip. Only recognized tokens are split for display. A dash means
+unknown. Search, recent history, placement and undo still use the original catalog entries.
+
+Revit check after Update and Reload: open Swap Valve with a previously used valve on its system.
+Check Recently Used and scrolling alignment, then search Nibco and check the tooltip and highlighted
+part. Cancel with Esc. Verify no model change. Check build 22.8 in the Swap Valve Test report.

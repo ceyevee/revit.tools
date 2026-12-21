@@ -434,6 +434,26 @@ CHECK_XAML = u"""
 
 
 # ---- The tool's windows -------------------------------------------------------------------------
+def schedule_grid(win, ctl, values, widths, heading=False):
+    """One column definition for both the fixed schedule heading and selectable rows."""
+    grid = ctl.Grid()
+    for i, (text, width) in enumerate(zip(values, widths)):
+        col = ctl.ColumnDefinition()
+        col.Width = win.GridLength(width, win.GridUnitType.Star)
+        grid.ColumnDefinitions.Add(col)
+        cell = ctl.TextBlock()
+        cell.Text = text
+        cell.FontSize = 14 if heading else 15
+        if heading or i == 2:
+            cell.FontWeight = win.FontWeights.SemiBold
+        cell.Margin = win.Thickness(0, 0, 8, 0)
+        cell.VerticalAlignment = win.VerticalAlignment.Center
+        cell.TextWrapping = win.TextWrapping.Wrap
+        ctl.Grid.SetColumn(cell, i)
+        grid.Children.Add(cell)
+    return grid
+
+
 class UI(object):
     def __init__(self, title, build=None, dev=False):
         self.title = title
