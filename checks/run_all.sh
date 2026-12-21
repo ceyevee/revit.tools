@@ -8,7 +8,7 @@
 #              slow IronPython test/sim runs are skipped. Never hand over on a quick pass alone.
 #
 # Steps run in parallel; each one's output is printed in order with its time. Exit 0 = all passed.
-# PyCheck is rebuilt only when its source changed. The Revit API name lists are cached in checks/.api
+# PyCheck is rebuilt only when its source changed (CI keeps the build in its cache). The Revit API name lists are cached in checks/.api
 # (or reused from ~/.cache/ci-tools/api, which the cloud environment's setup script fills).
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -20,8 +20,11 @@ warm="$HOME/.cache/ci-tools/api"
 if [ ! -d "$api" ] && [ -d "$warm" ]; then mkdir -p "$api" && cp "$warm"/api-*.json "$api"/ 2>/dev/null; fi
 
 dll=checks/PyCheck/bin/Release/net8.0/PyCheck.dll
-if [ ! -f "$dll" ] || [ -n "$(find checks/PyCheck -maxdepth 1 \( -name '*.cs' -o -name '*.csproj' \) -newer "$dll")" ]; then
+src_hash="$(cat checks/PyCheck/*.cs checks/PyCheck/*.csproj | sha1sum | cut -c1-40)"   # not file times: CI restores
+stamp=checks/PyCheck/bin/src.sha1                                                       # the build from a cache
+if [ ! -f "$dll" ] || [ "$(cat "$stamp" 2>/dev/null)" != "$src_hash" ]; then
     dotnet build checks/PyCheck -c Release -nologo -v q || exit 1
+    echo "$src_hash" > "$stamp"
 fi
 checks/fetch_api.sh "$api" > /dev/null || exit 1
 pycheck="dotnet $dll"
@@ -57,18 +60,20 @@ QUICK="--expect 18"; FULL="--shift --expect 76"   # quick run, quick again from 
 
 step "IronPython 2.7 syntax" $pycheck syntax "${scripts[@]}"
 step "Revit API names (2023-2026)" python3 -I checks/check_api.py "$api" "${scripts[@]}"
-step "Undefined names (pyflakes; reaches Revit-only code too)" python3 -I checks/check_names.py "${scripts[@]}"
+step "Undefined and unused names (pyflakes; reaches Revit-only code too)" python3 -I checks/check_names.py "${scripts[@]}"
 step "UI rule (windows through lib/ci_ui.py, persistent engine)" python3 -I checks/check_ui.py "${scripts[@]}"
 step "Window layouts (XAML)" python3 -I checks/check_xaml.py "${scripts[@]}"
 step "Ribbon layout (bundle.yaml layouts, titles, 96x96 icons)" python3 -I checks/check_ribbon.py "$root"
 step "Valve picker logic [CPython]" python3 checks/sim/test_picker.py
 step "Valve window code [CPython]" python3 checks/sim/test_window.py
 step "CI Tools windows + fake Win32 focus [CPython]" python3 checks/sim/test_ui.py
+step "Connector buttons: Grooved, Weld [CPython]" python3 checks/sim/test_endconn.py
 step "Simulated Swap Valve Test [CPython]" sim cpython "$QUICK" "$QUICK" "$FULL"
 if [ $quick = 0 ]; then
     step "Valve picker logic [IronPython]" $pycheck run checks/sim/test_picker.py
     step "Valve window code [IronPython]" $pycheck run checks/sim/test_window.py
     step "CI Tools windows + fake Win32 focus [IronPython]" $pycheck run checks/sim/test_ui.py
+    step "Connector buttons: Grooved, Weld [IronPython]" $pycheck run checks/sim/test_endconn.py
     step "Simulated Swap Valve Test, quick x2 [IronPython]" sim ironpython "$QUICK" "$QUICK"
     step "Simulated Swap Valve Test, every case [IronPython]" sim ironpython "$FULL"
 fi

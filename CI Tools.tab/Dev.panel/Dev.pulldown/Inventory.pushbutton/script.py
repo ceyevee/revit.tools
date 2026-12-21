@@ -10,7 +10,6 @@ import json
 import time
 import datetime
 from collections import defaultdict
-from System.Collections.Generic import List
 from pyrevit import revit, DB, forms, script
 import ci_ui
 

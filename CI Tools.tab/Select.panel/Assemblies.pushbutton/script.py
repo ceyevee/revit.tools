@@ -1,7 +1,7 @@
 
 __persistentengine__ = True     # pyRevit: keep the engine for the toast
 
-from pyrevit import revit, DB, script
+from pyrevit import revit, DB
 import ci_ui
 from System.Collections.Generic import List
 

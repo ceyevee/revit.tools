@@ -3,7 +3,7 @@ __title__ = "Zoom\nSelection"
 __doc__ = ("Zooms the active view to the selected element(s). If some or all of "
            "them are not visible in the view, offers to open a Selection Box view.")
 
-from pyrevit import revit, DB, UI, script, HOST_APP
+from pyrevit import revit, DB, UI, HOST_APP
 import ci_ui
 
 # ---- Settings ---------------------------------------------------------------

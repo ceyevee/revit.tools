@@ -6,7 +6,6 @@ Usage: python checks/sim/test_window.py   (prints WINDOW PASS or the failures)""
 from __future__ import print_function
 import io
 import os
-import re
 import sys
 
 here = os.path.dirname(os.path.abspath(__file__))

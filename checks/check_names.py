@@ -1,6 +1,7 @@
 """Finds undefined names (typos, a missing import) in the CI Tools scripts with pyflakes, including
 code that only runs in Revit and that no other check reaches (the plain-window fallbacks, Revit-only
 branches). IronPython builtins (unicode, basestring, __revit__...) are allowed.
+Also fails on dead code pyflakes can prove: unused imports and local variables assigned but never used.
 Usage: python checks/check_names.py <script.py>...   (needs: pip install pyflakes)"""
 import sys
 
@@ -18,6 +19,8 @@ class Collect(rep.Reporter):
     def flake(self, m):
         if isinstance(m, messages.UndefinedName) and m.message_args[0] not in IRONPYTHON:
             self.found.append(str(m))
+        elif isinstance(m, (messages.UnusedImport, messages.UnusedVariable)):
+            self.found.append(str(m))
 
 
 bad = 0
@@ -27,5 +30,5 @@ for path in sys.argv[1:]:
     for f in r.found:
         print("ERROR " + f)
     bad += len(r.found)
-print("NAMES {} ({} undefined name(s))".format("PASS" if not bad else "FAIL", bad))
+print("NAMES {} ({} undefined or unused name(s))".format("PASS" if not bad else "FAIL", bad))
 sys.exit(1 if bad else 0)
