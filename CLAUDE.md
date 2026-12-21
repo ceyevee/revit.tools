@@ -61,7 +61,7 @@ START HERE: `QUICKSTART.md` (one-page map, setup, checks, gotchas, handoff list)
   plug/cap group, or move the rigid chain while attached so Revit stretches the pipe, else disconnect, align,
   stretch, connect) plus the part helpers it needs (get_connectors, axis_ends, service_type, join...). Revit API
   code: every model function takes `doc`, nothing keeps a document between runs. Swap Valve imports it (22.3).
-- Swap Valve build history (22 to 22.7), Swap Valve Test cases and Revit-confirmed facts: `docs/swap-valve.md`.
+- Swap Valve build history (22 to 22.8), Swap Valve Test cases and Revit-confirmed facts: `docs/swap-valve.md`.
   Read it before changing Swap Valve, ci_connect or the Swap Valve Test.
 - `checks/check_xaml.py`: inline WPF windows (`NAME_XAML = u"""..."""`) must be well-formed, every handler must exist,
   and every control name / style key the code looks up (`c("x")`, `FindName("x")`, `FindResource("x")`) must exist.
@@ -91,4 +91,7 @@ START HERE: `QUICKSTART.md` (one-page map, setup, checks, gotchas, handoff list)
   REVIT NOTES (`checks/revit_notes.py`): copy them into the PR and the handoff (restart vs Reload vs Update).
 
 ## Git
+- Chris also works in OpenAI Codex ("Astra"). Both assistants follow this file, QUICKSTART.md and the shared notes in
+  ceyevee/MASTER-KNOWLEDGE-BASE (Shared/Revit.md). Update Shared/Revit.md when a build or test result changes.
+- Restore points are branches `swap-valve-b<build>-confirmed` (tags/releases are blocked), one per build Chris confirms in Revit.
 - Work on a branch, open a PR, and Chris merges. Never push to `main` directly.
