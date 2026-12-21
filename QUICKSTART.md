@@ -1,6 +1,7 @@
 # CI Tools quickstart (read this instead of exploring)
 
 One page: where things are, how to check, what bites. Rules and Chris's decisions are in `CLAUDE.md`.
+Current: Swap Valve build 22.8 (PR 24, Revit OK 2026-12-21). Shared status for Claude and Codex: ceyevee/MASTER-KNOWLEDGE-BASE `Shared/Revit.md`.
 
 ## 0. Set up and check (cloud session)
 ```bash
@@ -8,6 +9,13 @@ command -v dotnet || sudo apt-get install -y -qq dotnet-sdk-8.0   # setup script
 python3 -c "import pyflakes" 2>/dev/null || pip install -q pyflakes
 checks/run_all.sh --quick     # ~1 s: every static check + all tests and sims on CPython, IronPython syntax compile
 checks/run_all.sh             # ~12 s warm: the full set on IronPython 2.7.12 too. Once, before the PR. CI = this.
+```
+Codex (no root, apt unavailable): install .NET 8 per user, best in the Codex environment's Setup script:
+```bash
+curl -sSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
+bash /tmp/dotnet-install.sh --channel 8.0 --install-dir "$HOME/.dotnet"
+export DOTNET_ROOT="$HOME/.dotnet" PATH="$HOME/.dotnet:$PATH"
+pip install -q pyflakes
 ```
 Edit loop = `--quick`. Hand over only on a full pass. The output ends with REVIT NOTES: paste them into the PR.
 

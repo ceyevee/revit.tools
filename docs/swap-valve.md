@@ -62,7 +62,10 @@ Swap Valve, `lib/ci_connect.py` or the Swap Valve Test button.
   opposite to ours (Swap Valve measures and corrects either way); a leader tag's head lands away from the point
   given to IndependentTag.Create, so set TagHeadPosition after creating.
 
-## 22.8 schedule picker (2026-12-21, proposed)
+## 22.8 schedule picker (2026-12-21, PR 24, Revit OK)
+
+Status: merged as PR 24 (built in Codex). Chris tested it in Revit on 2026-12-21 and reported it looks good;
+no report file was attached. Restore point: branch `swap-valve-b22.8-confirmed`.
 
 Chris approved design 03. The fixed columns are Model, Manufacturer, Type, Service and Palette.
 Recently Used and service groups share the same layout. No row icons. The original button name
