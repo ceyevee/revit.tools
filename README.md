@@ -13,6 +13,7 @@ pyRevit tools for MEP Fabrication piping and plumbing in Revit 2023 and newer.
 | Dev (pulldown) | Swap Valve Test | Builds test runs, drives Swap Valve, checks the results, undoes everything and writes a report. |
 | Dev (pulldown) | Inventory | Read-only report of loaded fabrication services and the parts in the model. |
 | Dev (pulldown) | Snapshot | Writes the selected parts and their connections to Documents\CI Tools Snapshots, to compare before and after a manual change. |
+| Dev (pulldown) | UI Preview | Shows every CI Tools window with sample text; changes nothing in the model. |
 
 Retired buttons are kept in [archive/](archive/README.md), which pyRevit doesn't load.
 Icons are drawn in `assets/icons/icon-source.html` (one SVG per button, rendered to 96x96 `icon.png`).
