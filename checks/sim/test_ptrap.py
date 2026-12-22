@@ -82,7 +82,7 @@ def crossed(o):
     return False
 
 
-# the drain connector's ring is buried in the nut, the outlet's ring is out of sight in the hollow escutcheon
+# the drain connector's ring is buried in the nut, the outlet's ring is inside the arm
 for size in pt.SIZES:
     seat, part = pt.inlet_seat(), pt.nut_cap(size, pt.INLET_Z - pt.NUT_H)
     mid = [sum(q[k] for q in seat) / 4.0 for k in (0, 1)]
@@ -90,15 +90,8 @@ for size in pt.SIZES:
         inside([q[k] + (mid[k] - q[k]) * 0.01 for k in (0, 1)], part) for q in seat), seat)
     shell, r = pt.flange(size), pt.SIZES[size]["od"] / 2.0
     check(size + " escutcheon outline", not crossed(shell))
-    # filled: the outside of the shell down to the arm. The ring must be in there and touch neither shell nor arm.
-    filled = [(q[0], 0.0 - q[1]) for q in pt.SHELL_OUT] + [(r, -pt.FLANGE_T), (r, 0.0)]
-    for k in range(6):
-        back = pt.BACK_MAX * k / 5.0
-        ring = [(a, x - back) for a, x in pt.outlet_seat()]
-        edge = [(ring[i][0] + (ring[(i + 1) % 4][0] - ring[i][0]) * t / 8.0,
-                 min(ring[i][1] + (ring[(i + 1) % 4][1] - ring[i][1]) * t / 8.0, -1e-6)) for i in range(4) for t in range(8)]
-        check("{} outlet ring hidden with the back at {}".format(size, back), all(
-            inside(q, filled) and not inside(q, shell) for q in edge), ring)
+    # nothing but plain tube at the arm's end (Chris, 1.3): the connector's ring stays inside the bore
+    check(size + " outlet ring is inside the arm", all(a < r - pt.SIZES[size]["wall"] for a, x in pt.outlet_seat()))
 check("labeled distances stay above zero", pt.SETBACK - pt.BACK_MAX > 0.5 and pt.handle_value(max(pt.BACKS)) > 0.5)
 check("escutcheon meets the bend", [pt.expected("small", 7.5, a, 0, k)["hit_flag"] for a, k in (
     (2.94, 0), (2.96, 0), (1.0, 0), (1.0, 1.25), (6.0, -3.0), (6.0, -3.1), (3.4, -0.5))] == [
@@ -241,7 +234,7 @@ expect_ok("only an angle on the part", ("faces", "built", "align"), u"angle on t
 # the drag handle is an extra: without it the family is still good, and the last message says what is missing
 def expect_missing(name, broken, what, count):
     text = expect_ok(name, broken, u"MISSING " + what)
-    check(name + " count", u"{} of ".format(count) in text and u"extras work" in text, text)
+    check(name + " count", [ln.split()[0] for ln in text.splitlines() if ln.endswith(u"extras work")] == [str(count)], text[:400])
     check(name + " is said at the end", u"Still missing" in shown[-1][2] and what.split(":")[0] in shown[-1][2], shown[-1])
 
 
@@ -251,8 +244,25 @@ expect_missing("plane settings can't be changed", ("isref",), u"Escutcheon handl
 expect_missing("adapter end keeps its handle", ("originref",), END, 4)
 expect_missing("project doesn't see the handles", ("unseen",), u"Generic Model: the project sees both handles", 3)
 expect_missing("handles don't move", ("stuckhandle",), u"Trap handle", 0)
-expect_missing("settings can't be read", ("blanktext",), END, 4)
+expect_missing("settings can't be read", ("blanktext",), END, 3)
 expect_missing("handles break the flex test", ("handlejam",), u"Drag handles: the flex test failed with them", 3)
+text = expect_ok("no dimension between planes", ("planedim",), u"plane behind the escutcheon (dimension)")
+check("handles on a line alone", text.count(u"moves with its value: line alone") == 2 and u"5 of 5 extras" in text, text)
+# run 4 (1.3): Revit ties a line to the part it is drawn on, and takes no dimension to a plane that is brand new
+text = click(full=True)[2]
+check("both handles the first way", text.count(u"moves with its value: on its own plane, drawn clear") == 2
+      and u"didn't work" not in text, text)
+text = expect_ok("setback refused at the commit", ("setbackcommit",), u"plane behind the escutcheon (dimension)")
+check("pinned plane works too", u"5 of 5 extras" in text, text)
+# a failed way leaves its plane behind: it gets hidden, so the project still sees two references
+text = expect_ok("planes can't be deleted", ("keepplanes", "planedim"), u"can't remove part of a handle")
+check("leftover planes are hidden", u"5 of 5 extras" in text, text)
+real_of = F.FilteredElementCollector.OfClass
+F.FilteredElementCollector.OfClass = lambda self, cls: list(reversed(self.doc.of(cls))) if cls is F.ReferencePlane else self.doc.of(cls)
+text = expect_ok("planes come in another order", (), u"5 of 5 extras")
+F.FilteredElementCollector.OfClass = real_of
+end = text[text.index(u"Adapter end"):]
+check("the right plane is the adapter end", u"'Center (Left/Right)' (1)" in end[:200], end[:300])
 expect_ok("a line without the setting keeps its handle", ("nolineref",), u"reference setting not confirmed")
 
 # Revit refuses a move after the adapter end was changed: everything goes back and the family is still good
@@ -272,7 +282,7 @@ F.Document.Close = lambda self, save: (docs.append([q.refkind for q in self.of(F
                                                   if "Trap Swing" in self.fm.params else None), real_close(self, save))[1]
 expect_missing("adapter end is put back", (), END, 4)
 F.FamilyManager.Set, F.Document.Close = real_edit, real_close
-check("adapter end is a center plane again", [d for d in docs if d] == [[1, 4, 12]], docs)
+check("adapter end is a center plane again", [d for d in docs if d] == [[1, 4, 12, 12, 12]], docs)
 expect_ok("no tips", ("tips",), u"no tip on")
 
 # whatever is missing, the run goes on to the end, reports everything and hands over nothing

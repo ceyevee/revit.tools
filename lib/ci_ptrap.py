@@ -190,10 +190,10 @@ def flange(size):
 # The two connectors sit on their own small rings, visible in every type and hidden inside the parts of BOTH
 # sizes. A connector on a 1-1/4 part would ride on something that is hidden in the 1-1/2 types.
 SEAT_IN = (0.775, 0.812)        # inner and outer radius of the ring in the top of the inlet nut
-SEAT_OUT = (0.77, 0.83)         # and of the one around the arm, inside the escutcheon or behind it
+SEAT_OUT = (0.528, 0.565)       # and of the one inside the bore of the arm, at its end
 
 
-SEAT_T = 0.08                   # thickness of both
+SEAT_T = 0.04                   # thickness of both
 
 
 def inlet_seat():

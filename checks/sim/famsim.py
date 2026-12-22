@@ -14,7 +14,8 @@ import re
 FAULT = {"n": 0, "at": None}      # makes the at-th change to any document throw
 BROKEN = set()          # any of: faces, built, align, lineardim, symbolfaces, connectors, diameter, drift, facehost, partangle,
                         # linesketch, flip, angular, levelhost, levelsketch, point, deep, edges, nosolid, viewonly, downonly,
-                        # norefs, stuckdim, projects, isref, oddrefs, linehandle, stuckhandle, tips, unseen, originref, nolineref, blanktext, handlejam
+                        # norefs, stuckdim, projects, isref, oddrefs, linehandle, stuckhandle, tips, unseen, originref, nolineref, blanktext, handlejam,
+                        # planedim, setbackcommit, keepplanes
 MIN_CURVE = 0.00256
 EPS = 1e-6
 
@@ -433,7 +434,7 @@ class ReferencePlane(Element):
         self.Normal, self.o, self.dims = normal, origin, {}
         self.refkind, self.origin, self.label = 14, False, None
 
-    Pinned, ref_texts = False, IS_REFERENCE
+    Pinned, ref_texts, born = False, IS_REFERENCE, -1
 
     @property
     def Name(self):
@@ -635,7 +636,7 @@ class ModelCurve(Element):
         self.dims, self.refkind, self.origin = {}, 1, False
         self.start = curve.a
 
-    ref_texts = LINE_REFERENCE
+    ref_texts, tied = LINE_REFERENCE, None
 
     def get_Parameter(self, bip):
         return RefParam(self) if self.is_ref and "ELEM_IS_REFERENCE" in bip.name and "nolineref" not in BROKEN else None
@@ -912,10 +913,18 @@ class Create(object):
         return f
 
     def NewModelCurve(self, curve, sk):
-        return ModelCurve(self.doc, curve)
+        """Revit quietly ties a new line to what it is drawn on: a plane first, else a nested part (run 4, 1.3)."""
+        c = ModelCurve(self.doc, curve)
+        if abs(curve.a.X - curve.b.X) < EPS:
+            on = [p for p in self.doc.of(ReferencePlane) if abs(p.Normal.X) > 0.5 and abs(p.now().X - curve.a.X) < 1e-5]
+            on = on or [i for i in self.doc.of(FamilyInstance) if abs(i.GetTransform().Origin.X - curve.a.X) < 1e-5]
+            c.tied = on[0] if on else None
+        return c
 
     def NewReferencePlane(self, a, b, cut, view):
-        return ReferencePlane(self.doc, *((XYZ.BasisX, XYZ(a.X, 0, 0)) if a.X == b.X else (XYZ.BasisY, XYZ(0, a.Y, 0))))
+        p = ReferencePlane(self.doc, *((XYZ.BasisX, XYZ(a.X, 0, 0)) if a.X == b.X else (XYZ.BasisY, XYZ(0, a.Y, 0))))
+        p.born = self.doc.regens
+        return p
 
     def NewAngularDimension(self, view, arc, r1, r2):
         need("angular" not in BROKEN, "Failed to create the dimension")
@@ -929,6 +938,10 @@ class Create(object):
     def NewLinearDimension(self, view, line, refs):
         need("lineardim" not in BROKEN or refs[1].kind == "plane", "invalid reference")
         need(refs[0].kind == "plane" and refs[1].kind in ("inst", "plane", "line"), "invalid reference")
+        # a plane has no usable reference until the document regenerates (run 4, 1.3)
+        need(not [r for r in refs if r.kind == "plane" and r.owner.born == self.doc.regens],
+             "One of the conditions for the inputs was not satisfied")
+        need(refs[1].kind != "plane" or "planedim" not in BROKEN, "invalid reference")
         need(refs[1].kind != "line" or "linehandle" not in BROKEN, "invalid reference")
         a, b = refs[0].owner, refs[1].owner
         axis = "X" if abs(a.Normal.X) > 0.5 else "Y"
@@ -1009,10 +1022,25 @@ class Document(object):
 
     def Delete(self, eid):
         self.edit()
+        need("keepplanes" not in BROKEN or not isinstance(self.els[eid.Value], ReferencePlane), "can't be deleted")
         self.els.pop(eid.Value).alive = False
+
+    regens = 0
 
     def Regenerate(self):
         self.edit()
+        self.regens += 1
+
+    def torn(self):
+        """Lines pulled off what Revit tied them to."""
+        out = []
+        for c in self.of(ModelCurve):
+            t = c.tied
+            if t is not None and t.Id.Value in self.els:
+                x = t.now().X if isinstance(t, ReferencePlane) else t.GetTransform().Origin.X
+                if abs(c.GeometryCurve.GetEndPoint(0).X - x) > 1e-5:
+                    out.append(c)
+        return out
 
     def values(self, over=None, ftype=None):
         t = ftype or self.fm._cur
@@ -1207,7 +1235,13 @@ class Transaction(object):
         FAULT["commits"] = FAULT.get("commits", 0) + 1
         if FAULT["commits"] == FAULT.get("commit"):
             FAILURES.append(Message(u"injected failure", FailureSeverity.Error))
+        if "setbackcommit" in BROKEN and [p for p in self.doc.of(ReferencePlane) for d in p.dims.values()
+                                          if d[2] == "Escutcheon Setback"]:
+            FAILURES.append(Message(u"Constraints are not satisfied", FailureSeverity.Error))
+        if self.doc.torn():
+            FAILURES.append(Message(u"Constraints are not satisfied", FailureSeverity.Error))
         res = self.opts.pre.PreprocessFailures(_Accessor()) if self.opts.pre else 0
+        self.doc.regens += 1
         del FAILURES[:]
         if res:
             self.undo()
