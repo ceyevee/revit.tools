@@ -15,6 +15,7 @@ import datetime
 import math
 import os
 import shutil
+import sys
 import tempfile
 import traceback
 
@@ -23,11 +24,12 @@ import ci_ptrap as pt
 import ci_ui
 
 TITLE = "P-Trap Builder"
-BUILD = "1.0"
+BUILD = "1.1"
 FAMILY_NAME = u"Chrome P-Trap"
 TOL = 0.01              # inches
 ANGLE_TOL = 0.05        # degrees
 FOLDER = os.path.join(os.path.expanduser("~"), "Documents", "CI Tools Snapshots", "P-Trap")
+RUNNING = os.path.join(FOLDER, "P-Trap running log.txt")
 FLAGS = ("Small Size", "Large Size")
 
 ui = ci_ui.UI(TITLE, build=BUILD, dev=True)
@@ -35,6 +37,7 @@ app = HOST_APP.app
 lines = []              # the report
 warnings = []           # (step, text) of every Revit warning or error
 results = []            # (ok, name, detail)
+blocked = []            # parts that needed a stand-in: the family is tested further but never handed over
 
 
 class BuildError(Exception):
@@ -42,7 +45,13 @@ class BuildError(Exception):
 
 
 def log(text):
+    """Adds to the report, and to a running copy on disk that survives a Revit crash."""
     lines.append(text)
+    try:
+        with open(RUNNING, "ab") as f:
+            f.write((text + u"\r\n").encode("utf-8"))
+    except Exception:
+        pass
 
 
 def check(ok, name, detail=u""):
@@ -52,7 +61,32 @@ def check(ok, name, detail=u""):
 
 
 def reason(ex):
-    return u"{}: {}".format(type(ex).__name__, unicode(ex).strip().split(u"\n")[0])
+    """Every line of the message: Revit names the refused argument on the second one."""
+    kind = getattr(ex, "clsException", None)         # the .NET exception behind an IronPython one
+    kind = type(ex).__name__ if kind is None else kind.GetType().Name
+    return u"{}: {}".format(kind, u" | ".join(v.strip() for v in unicode(ex).splitlines() if v.strip()))
+
+
+def log_lines():
+    """Writes the script lines the current exception came through."""
+    try:
+        tb, spots = sys.exc_info()[2], []
+        while tb is not None:
+            spots.append(u"{} line {}".format(tb.tb_frame.f_code.co_name, tb.tb_lineno))
+            tb = tb.tb_next
+        log(u"    at: {}".format(u" > ".join(spots)))
+    except Exception:
+        log(u"    (no line numbers)")
+
+
+def ref_text(doc, ref):
+    """A reference as Revit writes it, for the report."""
+    if ref is None:
+        return u"none"
+    try:
+        return unicode(ref.ConvertToStableRepresentation(doc))
+    except Exception as ex:
+        return reason(ex)
 
 
 def P(x, y, z):
@@ -109,7 +143,8 @@ class Change(object):
                 self.t.RollBack()
             return False
         if self.t.Commit() != DB.TransactionStatus.Committed:
-            raise BuildError(u"Revit rolled back '{}'".format(self.step))
+            why = [t for s, t in warnings if s == self.step][-1:] or [u"no reason given"]
+            raise BuildError(u"Revit rolled back '{}': {}".format(self.step, why[0]))
         return False
 
 
@@ -117,12 +152,14 @@ class Change(object):
 def find_template():
     names = ("generic model.rft", "metric generic model.rft")
     found = {}
-    base = app.FamilyTemplatePath
-    if base and os.path.isdir(base):
-        for folder, _, files in os.walk(base):
-            for f in files:
-                if f.lower() in names:
-                    found.setdefault(f.lower(), os.path.join(folder, f))
+    usual = os.path.join(os.environ.get("ProgramData", "C:\\ProgramData"), "Autodesk",
+                         "RVT " + app.VersionNumber, "Family Templates")
+    for base in (app.FamilyTemplatePath, usual):
+        if base and os.path.isdir(base):
+            for folder, _, files in os.walk(base):
+                for f in files:
+                    if f.lower() in names:
+                        found.setdefault(f.lower(), os.path.join(folder, f))
     for n in names:
         if n in found:
             return found[n]
@@ -143,18 +180,19 @@ def new_family(template, name, nested):
                 fam.get_Parameter(DB.BuiltInParameter.FAMILY_ALWAYS_VERTICAL).Set(0)
             except Exception as ex:
                 log(u"  note: Always Vertical stays as the template has it ({})".format(reason(ex)))
-        if doc.FamilyManager.CurrentType is None:
+        current = doc.FamilyManager.CurrentType
+        if current is None or not (current.Name or u"").strip():
             doc.FamilyManager.NewType(name)
     return doc
 
 
 def close(doc):
+    # out of the list first, and by identity: comparing a closed document throws ("not valid", run of 2026-12-22)
+    open_docs[:] = [d for d in open_docs if d is not doc]
     try:
         doc.Close(False)
     except Exception as ex:
         log(u"  note: a temporary document didn't close ({})".format(reason(ex)))
-    if doc in open_docs:
-        open_docs.remove(doc)
 
 
 def load_into(child, parent, name):
@@ -286,6 +324,14 @@ def tube(doc, curves, size):
                                      DB.ProfilePlaneLocation.Start)
 
 
+def flat_ring(doc, center, seat, u, v):
+    """Ring that carries a connector: its front face is at center, facing u x v. Always visible."""
+    front = u.CrossProduct(v)
+    back = center - front * (pt.SEAT_T / 12.0)
+    return doc.FamilyCreate.NewExtrusion(True, loops(circle(back, seat[1], u, v), circle(back, seat[0], u, v)),
+                                         sketch(doc, front, back), pt.SEAT_T / 12.0)
+
+
 def nut(doc, size, x, foot):
     pts, hole, z, height = pt.nut_band(size, foot)
     band = doc.FamilyCreate.NewExtrusion(
@@ -307,7 +353,7 @@ def build_u(template):
             forms += nut(doc, size, c, pt.INLET_Z - pt.NUT_H)
             for f in forms:
                 finish_form(doc, f, size)
-        finish_form(doc, turned(doc, pt.inlet_seat(), pt.CENTERS))
+        finish_form(doc, flat_ring(doc, P(pt.CENTERS, 0, pt.INLET_Z), pt.SEAT_IN, DB.XYZ.BasisX, DB.XYZ.BasisY))
     return doc
 
 
@@ -323,99 +369,235 @@ def add_elbow(doc):
 
 
 # ---- hinge --------------------------------------------------------------------------------------
-def solids_of(element):
-    opts = DB.Options()
-    opts.ComputeReferences = True
-    opts.IncludeNonVisibleObjects = True
-    geo = element.get_Geometry(opts)
-    return [g for g in geo if isinstance(g, DB.Solid)] if geo else []
+def solids_of(doc, element):
+    """Solids of an element. A reference line may only show them in a view."""
+    for in_view in (False, True):
+        opts = DB.Options()
+        opts.ComputeReferences = True
+        opts.IncludeNonVisibleObjects = True
+        if in_view:
+            opts.View = plan_view(doc)
+        geo = element.get_Geometry(opts)
+        out = [g for g in geo if isinstance(g, DB.Solid)] if geo else []
+        log(u"    line geometry{}: {} solids, {} faces".format(
+            u" in the plan view" if in_view else u"", len(out), sum(len(list(s.Faces)) for s in out)))
+        if any(len(list(s.Faces)) for s in out):
+            return out
+    return []
+
+
+def built_ref(doc, ref_line, number):
+    """Reference to face number of the line, put together by hand. None when Revit doesn't know it."""
+    try:
+        return DB.Reference.ParseFromStableRepresentation(doc, u"{}:{}:SURFACE".format(ref_line.UniqueId, number))
+    except Exception as ex:
+        log(u"    built reference {}: {}".format(number, reason(ex)))
+        return None
 
 
 def line_faces(doc, ref_line):
-    """References to the two horizontal faces of a reference line's own work planes, best guess first."""
+    """[(name, reference)] of the horizontal faces of a reference line's own work planes, best guess first."""
     out = []
-    for solid in solids_of(ref_line):
+    for solid in solids_of(doc, ref_line):
         for face in solid.Faces:
-            if not isinstance(face, DB.PlanarFace) or abs(abs(face.FaceNormal.Z) - 1.0) > 1e-6:
+            if not isinstance(face, DB.PlanarFace):
+                continue
+            log(u"    line face {}: normal {}, reference {}".format(
+                face.Id, show((face.FaceNormal.X, face.FaceNormal.Y, face.FaceNormal.Z)),
+                ref_text(doc, face.Reference)))
+            if abs(abs(face.FaceNormal.Z) - 1.0) > 1e-6:
                 continue
             up = 0 if face.FaceNormal.Z > 0 else 1
             if face.Reference is not None:
                 out.append((up, 0, u"face reference", face.Reference))
+            made = built_ref(doc, ref_line, face.Id)
+            if made is not None:
+                out.append((up, 1, u"built reference", made))
+    if not out:                      # Revit showed no usable face: try the face numbers one by one
+        for n in range(11):
+            made = built_ref(doc, ref_line, n)
+            if made is None:
+                continue
+            log(u"    trying face number {}".format(n))
             try:
-                text = u"{}:{}:SURFACE".format(ref_line.UniqueId, face.Id)
-                out.append((up, 1, u"built reference", DB.Reference.ParseFromStableRepresentation(doc, text)))
+                z = DB.SketchPlane.Create(doc, made).GetPlane().Normal.Z
             except Exception as ex:
-                log(u"    built reference: {}".format(reason(ex)))
+                log(u"    face number {}: {}".format(n, reason(ex)))
+                continue
+            if abs(abs(z) - 1.0) < 1e-6:
+                out.append((0 if z > 0 else 1, 2, u"face number {}".format(n), made))
     out.sort(key=lambda o: o[:2])
     return [(o[2] + (u" (up)" if o[0] == 0 else u" (down)"), o[3]) for o in out]
 
 
+def upright(doc, inst):
+    """Turns a part that landed upside down."""
+    doc.Regenerate()
+    if inst.GetTransform().BasisZ.Z < 0 and inst.CanFlipWorkPlane:
+        inst.IsWorkPlaneFlipped = not inst.IsWorkPlaneFlipped
+        doc.Regenerate()
+        log(u"    turned right side up")
+    return inst
+
+
 def place(doc, ref, sym, direction):
-    return doc.FamilyCreate.NewFamilyInstance(ref, DB.XYZ.Zero, direction, sym)
+    return upright(doc, doc.FamilyCreate.NewFamilyInstance(ref, DB.XYZ.Zero, direction, sym))
 
 
-def host_on_line(index):
-    def attach(doc, view, ref_line, sym, direction):
-        faces = line_faces(doc, ref_line)
+def attempt(doc, work):
+    """Runs work() inside the open transaction and takes back whatever it left when it fails."""
+    st = DB.SubTransaction(doc)
+    st.Start()
+    try:
+        out = work()
+        doc.Regenerate()
+        st.Commit()
+        return out
+    except Exception:
+        if st.HasStarted() and not st.HasEnded():
+            st.RollBack()
+        raise
+
+
+def by_point(doc, sym, at, direction):
+    inst = doc.FamilyCreate.NewFamilyInstance(at, sym, DB.Structure.StructuralType.NonStructural)
+    doc.Regenerate()
+    DB.ElementTransformUtils.RotateElement(doc, inst.Id, DB.Line.CreateBound(at, at + DB.XYZ.BasisZ),
+                                           math.atan2(direction.Y, direction.X))
+    return inst
+
+
+FLOOR_WAYS = [("the level", lambda doc, sym, at, d: doc.FamilyCreate.NewFamilyInstance(
+                  base_level(doc).GetPlaneReference(), at, d, sym)),
+              ("a sketch plane on the level", lambda doc, sym, at, d: doc.FamilyCreate.NewFamilyInstance(
+                  DB.SketchPlane.Create(doc, base_level(doc).Id).GetPlaneReference(), at, d, sym)),
+              ("a point", by_point)]
+
+
+def place_flat(doc, sym, at, direction):
+    """Places a nested part flat on the family's own level."""
+    for n, (way, put) in enumerate(FLOOR_WAYS):
+        try:
+            inst = attempt(doc, lambda: upright(doc, put(doc, sym, at, direction)))
+            if n:
+                log(u"    placed on {}".format(way))
+            return inst
+        except Exception as ex:
+            log(u"    can't place on {}: {}".format(way, reason(ex)))
+    raise BuildError(u"Revit won't place a nested part")
+
+
+def center_ref(inst, name):
+    """The nested part's own center plane: CenterFrontBack or CenterLeftRight."""
+    return list(inst.GetReferences(getattr(DB.FamilyInstanceReferenceType, name)))[0]
+
+
+def lock(doc, view, a, b, what):
+    """Aligns and locks two references, in either order. Only logs a refusal: the flex test decides."""
+    for one, two in ((a, b), (b, a)):
+        if one is None or two is None:
+            log(u"    {} not locked: no reference".format(what))
+            return False
+        try:
+            attempt(doc, lambda: doc.FamilyCreate.NewAlignment(view, one, two))
+            return True
+        except Exception as ex:
+            log(u"    {} not locked: {}".format(what, reason(ex)))
+    return False
+
+
+def start_direction():
+    a = math.radians(pt.HINGE_START)
+    return DB.XYZ(math.cos(a), math.sin(a), 0)
+
+
+def label_angle(doc, view, ref, radius):
+    """Labels the angle between the front plane and ref with Hinge Angle."""
+    a, r, direction = math.radians(pt.HINGE_START), radius / 12.0, start_direction()
+    arc = DB.Arc.Create(DB.XYZ(r, 0, 0), direction * r, DB.XYZ(r * math.cos(a / 2), r * math.sin(a / 2), 0))
+    dim = doc.FamilyCreate.NewAngularDimension(view, arc, plane_of(doc, "Y").GetReference(), ref)
+    dim.FamilyLabel = fam_param(doc, "Hinge Angle")
+    doc.Regenerate()
+
+
+def hinge_line(doc, view, pin=True):
+    """Reference line from the origin at the labeled angle."""
+    try:
+        plane = DB.SketchPlane.Create(doc, base_level(doc).Id)      # the level's own plane, as when drawn by hand
+    except Exception as ex:
+        log(u"    line drawn on a loose plane: {}".format(reason(ex)))
+        plane = sketch(doc, DB.XYZ.BasisZ, DB.XYZ.Zero)
+    line = doc.FamilyCreate.NewModelCurve(DB.Line.CreateBound(DB.XYZ.Zero, start_direction() * (4.0 / 12)), plane)
+    line.ChangeToReferenceLine()
+    doc.Regenerate()
+    end = line.GeometryCurve.GetEndPointReference(0)
+    log(u"    line {}, hinge point {}".format(ref_text(doc, line.GeometryCurve.Reference), ref_text(doc, end)))
+    for axis in ("Y", "X") if pin else ():          # keep the hinge point on the axis
+        lock(doc, view, end, plane_of(doc, axis).GetReference(), u"hinge point ({})".format(axis))
+    label_angle(doc, view, line.GeometryCurve.Reference, 2.0)
+    return line
+
+
+# Each way places the nested part so that it turns with Hinge Angle.
+def host_on_line(index, by_sketch_plane=False, pin=True):
+    def attach(doc, view, sym):
+        faces = line_faces(doc, hinge_line(doc, view, pin))
         if index >= len(faces):
             raise BuildError(u"the reference line offers {} usable faces".format(len(faces)))
         log(u"    {}".format(faces[index][0]))
-        return place(doc, faces[index][1], sym, direction)
+        ref = faces[index][1]
+        if by_sketch_plane:
+            ref = DB.SketchPlane.Create(doc, ref).GetPlaneReference()
+        return place(doc, ref, sym, start_direction())
     return attach
 
 
 def align_to_line(pin):
-    def attach(doc, view, ref_line, sym, direction):
-        inst = place(doc, base_level(doc).GetPlaneReference(), sym, direction)
-        doc.Regenerate()
-        kinds = DB.FamilyInstanceReferenceType
-        curve = ref_line.GeometryCurve
-        doc.FamilyCreate.NewAlignment(view, curve.Reference, list(inst.GetReferences(kinds.CenterFrontBack))[0])
+    def attach(doc, view, sym):
+        line = hinge_line(doc, view)
+        inst = place_flat(doc, sym, DB.XYZ.Zero, start_direction())
+        curve = line.GeometryCurve
+        if not lock(doc, view, curve.Reference, center_ref(inst, "CenterFrontBack"), u"part to the line"):
+            raise BuildError(u"the part can't be aligned to the line")
         if pin:
-            doc.FamilyCreate.NewAlignment(view, curve.GetEndPointReference(0),
-                                          list(inst.GetReferences(kinds.CenterLeftRight))[0])
+            lock(doc, view, curve.GetEndPointReference(0), center_ref(inst, "CenterLeftRight"), u"part to the line's end")
         return inst
     return attach
 
 
+def angle_on_part(doc, view, sym):
+    """No line at all: the labeled angle goes straight to the nested part's own center plane."""
+    inst = place_flat(doc, sym, DB.XYZ.Zero, start_direction())
+    label_angle(doc, view, center_ref(inst, "CenterFrontBack"), 3.0)
+    return inst
+
+
+def stand_still(doc, view, sym):
+    """Not a hinge: lets the rest of the build and tests run, so one report covers everything. Fits swing 0."""
+    return place_flat(doc, sym, DB.XYZ.Zero, DB.XYZ.BasisY)
+
+
 HINGE_WAYS = [("hosted on the line, plane 1", host_on_line(0)), ("hosted on the line, plane 2", host_on_line(1)),
               ("hosted on the line, plane 3", host_on_line(2)), ("hosted on the line, plane 4", host_on_line(3)),
+              ("sketch plane on the line, plane 1", host_on_line(0, True)),
+              ("sketch plane on the line, plane 2", host_on_line(1, True)),
+              ("hosted on the line, plane 1, point not locked", host_on_line(0, pin=False)),
               ("aligned to the line, end pinned", align_to_line(True)),
-              ("aligned to the line", align_to_line(False))]
+              ("aligned to the line", align_to_line(False)),
+              ("angle on the part itself", angle_on_part)]
 
 
-def draw_hinge(doc, sym, attach):
-    """Reference line from the origin at the labeled angle, with the nested part on it."""
-    a = math.radians(pt.HINGE_START)
-    direction = DB.XYZ(math.cos(a), math.sin(a), 0)
-    view = plan_view(doc)
-    line = doc.FamilyCreate.NewModelCurve(DB.Line.CreateBound(DB.XYZ.Zero, direction * (4.0 / 12)),
-                                          sketch(doc, DB.XYZ.BasisZ, DB.XYZ.Zero))
-    line.ChangeToReferenceLine()
+def draw_hinge(doc, sym, attach, has_hinge):
+    """The nested part, attached one way. has_hinge: it has its own hinge, which turns by the same angle."""
+    inst = attach(doc, plan_view(doc), sym)
     doc.Regenerate()
-    front, side = plane_of(doc, "Y"), plane_of(doc, "X")
-    for rp in (front, side):         # keep the hinge point on the axis
-        try:
-            doc.FamilyCreate.NewAlignment(view, line.GeometryCurve.GetEndPointReference(0), rp.GetReference())
-        except Exception as ex:
-            log(u"    hinge point not locked to a center plane ({})".format(reason(ex)))
-    r = 2.0 / 12
-    arc = DB.Arc.Create(DB.XYZ(r, 0, 0), direction * r, DB.XYZ(r * math.cos(a / 2), r * math.sin(a / 2), 0))
-    dim = doc.FamilyCreate.NewAngularDimension(view, arc, front.GetReference(), line.GeometryCurve.Reference)
-    dim.FamilyLabel = fam_param(doc, "Hinge Angle")
-    doc.Regenerate()
-    inst = attach(doc, view, line, sym, direction)
-    doc.Regenerate()
-    names = FLAGS + ("Finish",)
-    if inst.LookupParameter("Hinge Angle") is not None:      # the nested hinge turns by the same angle
-        names += ("Hinge Angle",)
-    pass_down(doc, inst, names)
+    pass_down(doc, inst, FLAGS + ("Finish",) + (("Hinge Angle",) if has_hinge else ()))
     return inst
 
 
 def hinge_error(doc, inst_id):
     """Turns the hinge there and back. Returns None, or what went wrong."""
-    steps = [60, 15, 30, 45, 75, 90, 105, 120, 135, 150, 165, 90, 15, 60]
+    steps = [60, 15, 30, 45, 75, 90, 105, 120, 135, 150, 165, 90, 15, 165, 15, 60]
     for deg in steps:
         with Change(doc, "Flex hinge to {}".format(deg)):
             doc.FamilyManager.Set(fam_param(doc, "Hinge Angle"), math.radians(deg))
@@ -430,20 +612,32 @@ def hinge_error(doc, inst_id):
     return None
 
 
-def build_hinge(template, name, child, child_name):
+def hinge_family(template, name, child, child_name, attach, has_hinge):
+    """New family with the child attached one way. Returns (doc, instance id)."""
+    doc = new_family(template, name, True)
+    try:
+        sym = load_into(child, doc, child_name)
+        with Change(doc, "Hinge parameters"):
+            add_common(doc)
+            add_param(doc, "Hinge Angle", DB.SpecTypeId.Angle, DB.GroupTypeId.Constraints, True,
+                      math.radians(pt.HINGE_START))
+        with Change(doc, "Draw the hinge"):
+            inst_id = draw_hinge(doc, sym, attach, has_hinge).Id
+        return doc, inst_id
+    except Exception:
+        log_lines()
+        close(doc)
+        raise
+
+
+def build_hinge(template, name, child, child_name, has_hinge=False):
     """A new family holding the child on a working hinge. Tries each way in a fresh document."""
     log(u"Hinge: {}".format(name))
     for way, attach in HINGE_WAYS:
         log(u"  trying: {}".format(way))
-        doc = new_family(template, name, True)
+        doc = None
         try:
-            sym = load_into(child, doc, child_name)
-            with Change(doc, "Hinge parameters"):
-                add_common(doc)
-                add_param(doc, "Hinge Angle", DB.SpecTypeId.Angle, DB.GroupTypeId.Constraints, True,
-                          math.radians(pt.HINGE_START))
-            with Change(doc, "Draw the hinge"):
-                inst_id = draw_hinge(doc, sym, attach).Id
+            doc, inst_id = hinge_family(template, name, child, child_name, attach, has_hinge)
             bad = hinge_error(doc, inst_id)
         except Exception as ex:
             bad = reason(ex)
@@ -451,9 +645,12 @@ def build_hinge(template, name, child, child_name):
             check(True, u"{} turns 15 to 165 degrees and back".format(name), way)
             return doc
         log(u"    didn't work: {}".format(bad))
-        close(doc)
+        if doc is not None:
+            close(doc)
     check(False, u"{} turns".format(name), u"none of the {} ways worked".format(len(HINGE_WAYS)))
-    raise BuildError(u"No hinge method worked in this Revit")
+    blocked.append(name)
+    log(u"  going on with a hinge that stands still, to test the rest")
+    return hinge_family(template, name, child, child_name, stand_still, has_hinge)[0]
 
 
 # ---- the P-trap ---------------------------------------------------------------------------------
@@ -511,27 +708,29 @@ def add_arm(doc):
         drive(doc, arm.get_Parameter(DB.BuiltInParameter.EXTRUSION_END_PARAM), "Arm Straight")
         finish_form(doc, arm, size)
         finish_form(doc, wall_ring(doc, pt.flange(size)), size)
-    return finish_form(doc, wall_ring(doc, pt.outlet_seat()))
+    return finish_form(doc, flat_ring(doc, DB.XYZ.Zero, pt.SEAT_OUT, DB.XYZ.BasisY, DB.XYZ.BasisZ))
+
+
+def label_distance(doc, view, a, b, line, name):
+    """Labels the distance between two parallel references with a family parameter."""
+    refs = DB.ReferenceArray()
+    refs.Append(a)
+    refs.Append(b)
+    doc.FamilyCreate.NewLinearDimension(view, line, refs).FamilyLabel = fam_param(doc, name)
+    doc.Regenerate()
 
 
 def slide_by_dimension(doc, view, inst, wall):
-    refs = DB.ReferenceArray()
-    refs.Append(wall.GetReference())
-    refs.Append(list(inst.GetReferences(DB.FamilyInstanceReferenceType.CenterLeftRight))[0])
-    line = DB.Line.CreateBound(P(-6, 4, 0), P(0, 4, 0))
-    doc.FamilyCreate.NewLinearDimension(view, line, refs).FamilyLabel = fam_param(doc, "Arm Used")
+    label_distance(doc, view, wall.GetReference(), center_ref(inst, "CenterLeftRight"),
+                   DB.Line.CreateBound(P(-6, 4, 0), P(0, 4, 0)), "Arm Used")
 
 
 def slide_by_plane(doc, view, inst, wall):
     plane = doc.FamilyCreate.NewReferencePlane(P(-6, -6, 0), P(-6, 6, 0), DB.XYZ.BasisZ, view)
-    refs = DB.ReferenceArray()
-    refs.Append(wall.GetReference())
-    refs.Append(plane.GetReference())
-    line = DB.Line.CreateBound(P(-6, 4, 0), P(0, 4, 0))
-    doc.FamilyCreate.NewLinearDimension(view, line, refs).FamilyLabel = fam_param(doc, "Arm Used")
-    doc.Regenerate()
-    doc.FamilyCreate.NewAlignment(view, plane.GetReference(),
-                                  list(inst.GetReferences(DB.FamilyInstanceReferenceType.CenterLeftRight))[0])
+    label_distance(doc, view, wall.GetReference(), plane.GetReference(),
+                   DB.Line.CreateBound(P(-6, 4, 0), P(0, 4, 0)), "Arm Used")
+    if not lock(doc, view, plane.GetReference(), center_ref(inst, "CenterLeftRight"), u"elbow to its plane"):
+        raise BuildError(u"the elbow can't be aligned to its plane")
 
 
 SLIDE_WAYS = [("dimension to the elbow", slide_by_dimension), ("plane, elbow aligned to it", slide_by_plane)]
@@ -557,27 +756,29 @@ def slide_error(doc, inst_id, tube_length):
     return None
 
 
+def place_elbow(doc, sym):
+    return place_flat(doc, sym, P(-6, 0, 0), DB.XYZ.BasisX)
+
+
 def add_elbow_instance(doc, sym):
     wall, view = plane_of(doc, "X"), plan_view(doc)
     log(u"Arm slide")
     for way, attach in SLIDE_WAYS:
         inst_id = None
         try:
+            set_values(doc, "Arm back to the start", arm=6.0)    # each way is drawn at 6"
             with Change(doc, "Place the elbow"):
-                inst = doc.FamilyCreate.NewFamilyInstance(base_level(doc).GetPlaneReference(), P(-6, 0, 0),
-                                                          DB.XYZ.BasisX, sym)
-                doc.Regenerate()
+                inst = place_elbow(doc, sym)
                 attach(doc, view, inst, wall)
                 pass_down(doc, inst, FLAGS + ("Finish", "Hinge Angle"))
-                try:                 # keep it on the arm centerline
-                    front = list(inst.GetReferences(DB.FamilyInstanceReferenceType.CenterFrontBack))[0]
-                    doc.FamilyCreate.NewAlignment(view, plane_of(doc, "Y").GetReference(), front)
-                except Exception as ex:
-                    log(u"    elbow not locked to the centerline ({})".format(reason(ex)))
+                # keep it on the arm centerline
+                lock(doc, view, plane_of(doc, "Y").GetReference(), center_ref(inst, "CenterFrontBack"),
+                     u"elbow to the centerline")
                 inst_id = inst.Id
             bad = slide_error(doc, inst_id, pt.TYPES[0][2])
         except Exception as ex:
             bad = reason(ex)
+            log_lines()
         if bad is None:
             check(True, u"Arm slides and stops at both limits", way)
             return inst_id
@@ -586,11 +787,26 @@ def add_elbow_instance(doc, sym):
             with Change(doc, "Remove the elbow"):
                 doc.Delete(inst_id)
     check(False, u"Arm slides", u"no way worked")
-    raise BuildError(u"The arm length can't drive the elbow in this Revit")
+    blocked.append(u"arm slide")
+    log(u"  going on with an elbow that stands still, to test the rest")
+    with Change(doc, "Place a fixed elbow"):
+        inst = place_elbow(doc, sym)
+        pass_down(doc, inst, FLAGS + ("Finish", "Hinge Angle"))
+        return inst.Id
+
+
+def middle(face):
+    """Center of a round face (from its edges: a face's own Origin can be any point of its plane)."""
+    for edges in face.EdgeLoops:
+        for edge in edges:
+            curve = edge.AsCurve()
+            if isinstance(curve, DB.Arc):
+                return curve.Center
+    return face.Origin
 
 
 def planar_faces(geo, transform, use_symbol):
-    """(origin, normal, face) in family coordinates, through every nested level."""
+    """(center, normal, face) in family coordinates, through every nested level."""
     out = []
     for g in geo:
         if isinstance(g, DB.GeometryInstance):
@@ -601,12 +817,13 @@ def planar_faces(geo, transform, use_symbol):
         elif isinstance(g, DB.Solid):
             for f in g.Faces:
                 if isinstance(f, DB.PlanarFace):
-                    out.append((transform.OfPoint(f.Origin), transform.OfVector(f.FaceNormal), f))
+                    out.append((transform.OfPoint(middle(f)), transform.OfVector(f.FaceNormal), f))
     return out
 
 
 def is_seat(face, seat):
-    return abs(face.Area * 144.0 - pt.ring_area(seat)) < 0.01
+    """The ring's flat face, whole or split in two halves."""
+    return min(abs(face.Area * 144.0 * n - pt.ring_area(seat)) for n in (1, 2)) < 0.01
 
 
 def geometry(element):
@@ -620,58 +837,124 @@ def set_connector_size(doc, conn):
     try:
         drive(doc, p, "Tube Size")
         return
-    except Exception:
-        pass
+    except Exception as ex:
+        log(u"    connector diameter: {}. Using the radius".format(reason(ex)))
     if doc.FamilyManager.get_Parameter("Tube Radius") is None:
         add_param(doc, "Tube Radius", DB.SpecTypeId.Length, DB.GroupTypeId.Constraints, False)
         doc.FamilyManager.SetFormula(fam_param(doc, "Tube Radius"), "Tube Size / 2")
     drive(doc, conn.get_Parameter(DB.BuiltInParameter.CONNECTOR_RADIUS), "Tube Radius")
 
 
-def try_connector(doc, faces, name, want, axis):
-    """Puts a pipe connector on the first face Revit accepts, centered on its round edge."""
-    for i, face in enumerate(faces):
-        for loop_ in face.EdgeLoops:
-            edge = list(loop_)[0]
-            try:
-                with Change(doc, "Connector: " + name):
-                    conn = DB.ConnectorElement.CreatePipeConnector(doc, DB.Plumbing.PipeSystemType.Sanitary,
-                                                                   face.Reference, edge)
-                    set_connector_size(doc, conn)
-                    cid = conn.Id
-                conn = doc.GetElement(cid)
-                got, z = inch(conn.Origin), conn.CoordinateSystem.BasisZ
-                if gap(got, want) <= TOL and z.DotProduct(axis) > 0.999:
-                    log(u"  {} connector: face {}".format(name, i + 1))
-                    return cid
-                log(u"    {} connector landed at {}, expected {}".format(name, show(got), show(want)))
-                with Change(doc, "Remove connector"):
-                    doc.Delete(cid)
-            except Exception as ex:
-                log(u"    {} connector, face {}: {}".format(name, i + 1, reason(ex)))
+def try_connector(doc, find_faces, name, want, axis):
+    """Puts a pipe connector on the first face Revit accepts: by each round edge, then by the face alone."""
+    tries = []
+    for i, face in enumerate(find_faces()):
+        log(u"    {} face {}: {}".format(name, i + 1, ref_text(doc, face.Reference)))
+        tries += [(i, j, k) for j, edges in enumerate(list(face.EdgeLoops)) for k in range(len(list(edges)))]
+        tries.append((i, None, None))
+    for i, j, k in tries:
+        label = u"{} connector, face {}, {}".format(
+            name, i + 1, u"no edge" if j is None else u"edge {}.{}".format(j + 1, k + 1))
+        try:
+            face = find_faces()[i]       # read again each time: a rolled back try can make old faces invalid
+            args = [doc, DB.Plumbing.PipeSystemType.Sanitary, face.Reference]
+            if j is not None:
+                args.append(list(list(face.EdgeLoops)[j])[k])
+            with Change(doc, "Connector: " + name):
+                conn = DB.ConnectorElement.CreatePipeConnector(*args)
+                set_connector_size(doc, conn)
+                cid = conn.Id
+            conn = doc.GetElement(cid)
+            got, z = inch(conn.Origin), conn.CoordinateSystem.BasisZ
+            if gap(got, want) <= TOL and z.DotProduct(axis) > 0.999:
+                log(u"  {}: placed".format(label))
+                return cid
+            log(u"    {} landed at {}, expected {}".format(label, show(got), show(want)))
+            with Change(doc, "Remove connector"):
+                doc.Delete(cid)
+        except Exception as ex:
+            log(u"    {}: {}".format(label, reason(ex)))
+            log_lines()
     return None
 
 
-def add_connectors(doc, seat, elbow_id):
+def seat_faces(inst, use_symbol, say=False, need_ref=True):
+    """[(center, face)] of the drain connector's ring inside a nested part. Its place can be read without a reference."""
+    flat = planar_faces(geometry(inst), DB.Transform.Identity, use_symbol)
+    up = [(o, f) for o, n, f in flat if n.Z > 0.999]
+    seats = [(o, f) for o, f in up if is_seat(f, pt.SEAT_IN)]
+    out = [(o, f) for o, f in seats if not need_ref or f.Reference is not None]
+    if say:
+        log(u"  {} geometry: {} flat faces, {} facing up, {} ring faces, {} with a reference".format(
+            u"symbol" if use_symbol else u"instance", len(flat), len(up), len(seats), len(out)))
+    return out
+
+
+def on_nested(doc, inst, want):
+    """Drain connector on the ring inside a nested part. Returns its id or None."""
+    for use_symbol in (True, False):
+        seat_faces(inst, use_symbol, True)
+        cid = try_connector(doc, lambda: [f for o, f in seat_faces(inst, use_symbol)], "drain", want, DB.XYZ.BasisZ)
+        if cid is not None:
+            return cid
+    return None
+
+
+def add_carrier(doc, template, want):
+    """Backup: a ring of its own, one level deep, that follows the inlet nut by formula instead of by the hinges."""
+    child = new_family(template, "CI P-Trap Drain", True)
+    with Change(child, "Model the ring"):
+        add_param(child, "Finish", DB.SpecTypeId.Reference.Material, DB.GroupTypeId.Materials, True)
+        ring = flat_ring(child, P(0, 0, pt.INLET_Z), pt.SEAT_IN, DB.XYZ.BasisX, DB.XYZ.BasisY)
+        finish_form(child, ring)
+    sym = load_into(child, doc, "CI P-Trap Drain")
+    view, away = plan_view(doc), pt.CARRIER_OFFSET
+    with Change(doc, "Drain carrier"):
+        size = (DB.SpecTypeId.Length, DB.GroupTypeId.Constraints)
+        add_param(doc, "Carrier Offset", size[0], size[1], False, away / 12.0)
+        add_param(doc, "U Centers", size[0], size[1], False, pt.CENTERS / 12.0)
+        for n, f in pt.CARRIER_FORMULAS:
+            add_param(doc, n, size[0], size[1], True)
+            doc.FamilyManager.SetFormula(fam_param(doc, n), f)
+        inst = place_flat(doc, sym, P(want[0], want[1], 0), DB.XYZ.BasisX)
+        # measured from planes set off to the side, so the distances never reach zero
+        far_x = doc.FamilyCreate.NewReferencePlane(P(away, -6, 0), P(away, 6, 0), DB.XYZ.BasisZ, view)
+        far_y = doc.FamilyCreate.NewReferencePlane(P(-6, away, 0), P(6, away, 0), DB.XYZ.BasisZ, view)
+        along_x = DB.Line.CreateBound(P(want[0], 5, 0), P(away, 5, 0))
+        along_y = DB.Line.CreateBound(P(5, want[1], 0), P(5, away, 0))
+        label_distance(doc, view, plane_of(doc, "X").GetReference(), far_x.GetReference(), along_x, "Carrier Offset")
+        label_distance(doc, view, plane_of(doc, "Y").GetReference(), far_y.GetReference(), along_y, "Carrier Offset")
+        label_distance(doc, view, far_x.GetReference(), center_ref(inst, "CenterLeftRight"), along_x, "Drain X")
+        label_distance(doc, view, far_y.GetReference(), center_ref(inst, "CenterFrontBack"), along_y, "Drain Y")
+        pass_down(doc, inst, ("Finish",))
+        return inst.Id
+
+
+def add_connectors(doc, template, seat, elbow_id):
     log(u"Connectors")
     set_values(doc, "Start pose", arm=6.0, swing=0.0)
-    into_wall = [f for o, n, f in planar_faces(geometry(seat), DB.Transform.Identity, False)
-                 if n.X > 0.999 and is_seat(f, pt.SEAT_OUT)]
+
+    def into_wall():
+        return [f for o, n, f in planar_faces(geometry(seat), DB.Transform.Identity, False)
+                if n.X > 0.999 and is_seat(f, pt.SEAT_OUT)]
+
     outlet = try_connector(doc, into_wall, "outlet", (0, 0, 0), DB.XYZ.BasisX)
     if not check(outlet is not None, u"Outlet connector placed"):
-        raise BuildError(u"The outlet connector can't be placed")
+        blocked.append(u"outlet connector")
     want = pt.expected("small", pt.TYPES[0][2], 6.0, 0.0)["inlet"]
-    elbow = doc.GetElement(elbow_id)
-    for use_symbol in (True, False):
-        tops = [f for o, n, f in planar_faces(geometry(elbow), DB.Transform.Identity, use_symbol)
-                if n.Z > 0.999 and is_seat(f, pt.SEAT_IN) and f.Reference is not None]
-        log(u"  {} faces: {}".format(u"symbol" if use_symbol else u"instance", len(tops)))
-        inlet = try_connector(doc, tops, "inlet", want, DB.XYZ.BasisZ)
-        if inlet is not None:
-            check(True, u"Drain connector placed on the inlet nut")
-            return outlet, inlet
-    check(False, u"Drain connector placed on the inlet nut")
-    raise BuildError(u"The drain connector can't be placed on the swinging part")
+    way = u"on the inlet nut"
+    inlet = on_nested(doc, doc.GetElement(elbow_id), want)
+    if inlet is None:
+        way = u"on its own carrier"
+        log(u"  trying a separate carrier for the drain connector")
+        try:
+            inlet = on_nested(doc, doc.GetElement(add_carrier(doc, template, want)), want)
+        except Exception as ex:
+            log(u"    carrier: {}".format(reason(ex)))
+            log_lines()
+    if not check(inlet is not None, u"Drain connector placed", way if inlet is not None else u""):
+        blocked.append(u"drain connector")
+    return outlet, inlet
 
 
 def add_types(doc):
@@ -697,7 +980,7 @@ def pose_error(got, normal, want, name):
     return None
 
 
-def flex_family(doc, ids):
+def flex_family(doc, ids, elbow_id):
     """Every type through its whole swing at each arm length, then back to the start."""
     fm = doc.FamilyManager
     outlet, inlet = ids
@@ -708,9 +991,13 @@ def flex_family(doc, ids):
         # every swing once per size; the longer tubes only differ in reach, so they get the ends and the middle
         swings = pt.swing_steps(size) if size not in full else [0.0, pt.SIZES[size]["limit"], -pt.SIZES[size]["limit"]]
         full.add(size)
-        with Change(doc, "Switch type"):
-            fm.CurrentType = by_name[name]
         before, bad, count = len(warnings), [], 0
+        try:
+            with Change(doc, "Switch type"):
+                fm.CurrentType = by_name[name]
+        except Exception as ex:
+            check(False, u"{}: switching to this type".format(name), reason(ex))
+            continue
         poses = [(a, s) for a in pt.arm_steps(tube_length) for s in swings] + [(6.0, 0.0)]
         for arm, swing in poses:
             count += 1
@@ -718,13 +1005,24 @@ def flex_family(doc, ids):
             try:
                 set_values(doc, "Flex", arm=arm, swing=swing)
                 want = pt.expected(size, tube_length, arm, swing)
-                c = doc.GetElement(inlet)
-                err = pose_error(inch(c.Origin), c.CoordinateSystem.BasisZ, want["inlet"], label)
-                o = doc.GetElement(outlet)
-                if err is None and gap(inch(o.Origin), (0, 0, 0)) > TOL:
+                err = None
+                c, o = (doc.GetElement(i) if i is not None else None for i in (inlet, outlet))
+                if inlet is not None and c is None or outlet is not None and o is None:
+                    err = u"{}: Revit deleted a connector".format(label)
+                if err is None and c is not None:
+                    err = pose_error(inch(c.Origin), c.CoordinateSystem.BasisZ, want["inlet"], label)
+                if err is None:          # the U itself, not only the connector (they part ways on a carrier)
+                    nuts = seat_faces(doc.GetElement(elbow_id), True, need_ref=False)
+                    if not nuts:
+                        err = u"{}: can't find the inlet nut".format(label)
+                    elif gap(inch(nuts[0][0]), want["inlet"]) > TOL:
+                        err = u"{}: the inlet nut is at {}, expected {}".format(
+                            label, show(inch(nuts[0][0])), show(want["inlet"]))
+                if err is None and o is not None and gap(inch(o.Origin), (0, 0, 0)) > TOL:
                     err = u"{}: the outlet connector moved".format(label)
-                if err is None and abs(c.Radius * 24 - pt.SIZES[size]["od"]) > TOL:
-                    err = u"{}: drain connector size is {:.3f}".format(label, c.Radius * 24)
+                for conn in (c, o):
+                    if err is None and conn is not None and abs(conn.Radius * 24 - pt.SIZES[size]["od"]) > TOL:
+                        err = u"{}: connector size is {:.3f}".format(label, conn.Radius * 24)
                 t = fm.CurrentType
                 flags = [bool(t.AsInteger(fam_param(doc, n))) for n in ("Arm Out of Range", "Swing Out of Range")]
                 if err is None and flags != [want["arm_flag"], want["swing_flag"]]:
@@ -733,6 +1031,9 @@ def flex_family(doc, ids):
                 err = u"{}: {}".format(label, reason(ex))
             if err:
                 bad.append(err)
+                log(u"    " + err)
+            if len(bad) == 5:        # enough to see the pattern
+                break
         check(not bad, u"{}: {} poses".format(name, count),
               u"{} failed, first: {}".format(len(bad), bad[0]) if bad else u"")
         check(len(warnings) == before, u"{}: no Revit warnings".format(name),
@@ -742,10 +1043,13 @@ def flex_family(doc, ids):
 
 
 def connectors_of(inst):
-    try:
-        return list(inst.MEPModel.ConnectorManager.Connectors)
-    except Exception:
-        return []
+    """(connectors, what was missing)"""
+    model = inst.MEPModel
+    if model is None:
+        return [], u"no MEPModel"
+    if model.ConnectorManager is None:
+        return [], u"no ConnectorManager"
+    return list(model.ConnectorManager.Connectors), u""
 
 
 def test_in_project(doc, label):
@@ -766,6 +1070,7 @@ def test_in_project(doc, label):
         for row, (name, size, tube_length) in enumerate(pt.TYPES):
             sym = symbols[name]
             sym.Activate()
+            project.Regenerate()
             for col, (arm, swing) in enumerate([(6.0, 0.0), (99.0, 65.0), (3.0, -999.0)]):
                 swing = max(swing, -pt.SIZES[size]["limit"])
                 at = DB.XYZ(col * 3.0, row * 3.0, level.Elevation)
@@ -777,10 +1082,11 @@ def test_in_project(doc, label):
     for iid, at, size, tube_length, arm, swing, name in placed:
         want = pt.expected(size, tube_length, arm, swing)
         tag = u"{}, arm {}, swing {}".format(name, arm, swing)
+        found, missing = connectors_of(project.GetElement(iid))
         spots = [(tuple(12 * v for v in ((c.Origin - at).X, (c.Origin - at).Y, (c.Origin - at).Z)),
-                  c.CoordinateSystem.BasisZ) for c in connectors_of(project.GetElement(iid))]
+                  c.CoordinateSystem.BasisZ) for c in found]
         if len(spots) != 2:
-            bad.append(u"{}: {} connectors".format(tag, len(spots)))
+            bad.append(u"{}: {} connectors {}".format(tag, len(spots), missing).strip())
             continue
         spots.sort(key=lambda s: gap(s[0], (0, 0, 0)))
         err = pose_error(spots[1][0], spots[1][1], want["inlet"], tag)
@@ -793,6 +1099,38 @@ def test_in_project(doc, label):
     check(len(warnings) == before, u"{}: no Revit warnings".format(label),
           u"" if len(warnings) == before else warnings[before][1])
     close(project)
+
+
+def stage(name, work, *args):
+    """Runs one test stage. A crash in it is a failed check, not the end of the run."""
+    try:
+        return work(*args)
+    except Exception as ex:
+        check(False, u"{} ran to the end".format(name), reason(ex))
+        log_lines()
+        return None
+
+
+def save_family(doc):
+    """Saves for Chris. Uses a new name when the last one can't be replaced (open in Revit)."""
+    name = FAMILY_NAME if all(r[0] for r in results) else FAMILY_NAME + u" (failed)"
+    path = os.path.join(FOLDER, name + ".rfa")
+    try:
+        save_as(doc, path)
+    except Exception as ex:
+        log(u"  can't replace {}: {}".format(path, reason(ex)))
+        path = os.path.join(FOLDER, u"{} {}.rfa".format(name, datetime.datetime.now().strftime("%H%M%S")))
+        save_as(doc, path)
+    log(u"Saved: {}".format(path))
+    return path
+
+
+def test_as_fixture(doc):
+    """What Chris does next by hand, on a throwaway copy."""
+    save_as(doc, os.path.join(temp, "Category test.rfa"))
+    with Change(doc, "Switch category"):
+        doc.OwnerFamily.FamilyCategory = DB.Category.GetCategory(doc, DB.BuiltInCategory.OST_PlumbingFixtures)
+    test_in_project(doc, u"Saved as Plumbing Fixture")
 
 
 def save_as(doc, path):
@@ -818,23 +1156,29 @@ def run():
     with Change(doc, "Arm and flange"):
         seat_id = add_arm(doc).Id
     elbow_id = add_elbow_instance(doc, sym)
-    ids = add_connectors(doc, doc.GetElement(seat_id), elbow_id)
+    ids = add_connectors(doc, template, doc.GetElement(seat_id), elbow_id)
     add_types(doc)
-    flex_family(doc, ids)
-    path = os.path.join(FOLDER, FAMILY_NAME + ".rfa")
-    save_as(doc, path)
-    log(u"Saved: {}".format(path))
-    test_in_project(doc, u"Generic Model")
-    # what Chris does next by hand, on a throwaway copy
-    save_as(doc, os.path.join(temp, "Category test.rfa"))
-    with Change(doc, "Switch category"):
-        doc.OwnerFamily.FamilyCategory = DB.Category.GetCategory(doc, DB.BuiltInCategory.OST_PlumbingFixtures)
-    test_in_project(doc, u"Saved as Plumbing Fixture")
+    stage(u"Flex test", flex_family, doc, ids, elbow_id)
+    path = None
+    if blocked:
+        log(u"Not saved for use: {} didn't work".format(u", ".join(blocked)))
+        save_as(doc, os.path.join(temp, FAMILY_NAME + ".rfa"))
+    else:
+        path = save_family(doc)
+    stage(u"Project test", test_in_project, doc, u"Generic Model")
+    stage(u"Plumbing Fixture test", test_as_fixture, doc)
+    if path and u"(failed)" not in path and not all(r[0] for r in results):
+        try:                             # passed the flex but not the projects: don't leave it under the good name
+            bad = path.replace(u".rfa", u" (failed) {}.rfa".format(datetime.datetime.now().strftime("%H%M%S")))
+            os.rename(path, bad)
+            path = bad
+        except Exception as ex:
+            log(u"  can't rename the failed family: {}".format(reason(ex)))
     return path
 
 
 def build_hinge_elbow(template, hinge):
-    doc = build_hinge(template, "CI P-Trap Elbow", hinge, "CI P-Trap Hinge")
+    doc = build_hinge(template, "CI P-Trap Elbow", hinge, "CI P-Trap Hinge", True)
     add_elbow(doc)
     return doc
 
@@ -847,7 +1191,10 @@ def write_report(error):
     if error:
         head.append(u"STOPPED: " + error)
     tail = [u"", u"Revit messages ({}):".format(len(warnings))]
-    tail += [u"  [{}] {}".format(s, t) for s, t in warnings[:60]]
+    counts = {}
+    for w in warnings:
+        counts[w] = counts.get(w, 0) + 1
+    tail += [u"  {} x [{}] {}".format(n, s, t) for (s, t), n in sorted(counts.items())]
     path = os.path.join(FOLDER, "P-Trap report {}.txt".format(datetime.datetime.now().strftime("%Y%m%d %H%M%S")))
     with open(path, "wb") as f:
         f.write(u"\r\n".join(head + [u""] + lines + tail).encode("utf-8"))
@@ -860,6 +1207,12 @@ if ui.message(u"Build and test the P-trap family?",
     ui.stop(u"Nothing was built")
 if not os.path.isdir(FOLDER):
     os.makedirs(FOLDER)
+if os.path.exists(RUNNING):         # left by a run that Revit didn't survive: keep it
+    try:
+        os.rename(RUNNING, RUNNING.replace("running log", "crashed log {}".format(
+            datetime.datetime.now().strftime("%Y%m%d %H%M%S"))))
+    except Exception as ex:
+        log(u"note: the old running log stays ({})".format(reason(ex)))
 temp = tempfile.mkdtemp(prefix="ci-ptrap-")
 error, saved = None, None
 try:
@@ -869,11 +1222,15 @@ except BuildError as ex:
 except Exception as ex:
     error = reason(ex)
     log(traceback.format_exc())
-finally:
-    for d in list(reversed(open_docs)):
-        close(d)
-    shutil.rmtree(temp, ignore_errors=True)
-report = write_report(error)
+report = write_report(error)        # before the cleanup, so nothing there can cost us the report
+for d in list(reversed(open_docs)):
+    close(d)
+shutil.rmtree(temp, ignore_errors=True)
+if os.path.exists(RUNNING):         # the report has all of it
+    try:
+        os.remove(RUNNING)
+    except Exception:
+        pass
 
 passed = len([r for r in results if r[0]])
 good = saved is not None and error is None and passed == len(results)
