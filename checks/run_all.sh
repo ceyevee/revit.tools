@@ -76,6 +76,9 @@ if [ $quick = 0 ]; then
     step "CI Tools windows + fake Win32 focus [IronPython]" $pycheck run checks/sim/test_ui.py
     step "Connector buttons: Grooved, Weld [IronPython]" $pycheck run checks/sim/test_endconn.py
     step "P-Trap Builder: numbers and family stand-in [IronPython]" $pycheck run checks/sim/test_ptrap.py
+    for part in 1/2 2/2; do
+        step "P-Trap Builder: a fault at every stage, part $part [CPython]" python3 checks/sim/test_ptrap.py --faults=$part
+    done
     step "Simulated Swap Valve Test, quick x2 [IronPython]" sim ironpython "$QUICK" "$QUICK"
     step "Simulated Swap Valve Test, every case [IronPython]" sim ironpython "$FULL"
 fi

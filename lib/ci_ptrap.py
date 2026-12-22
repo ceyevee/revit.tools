@@ -52,6 +52,12 @@ FORMULAS = [("Small Size", "not(Large Size)"),
             ("Hinge Angle", "Square Angle + Swing Used / 2")]
 
 
+# Backup for the drain connector: a ring placed by formula, measured from planes set CARRIER_OFFSET to the side.
+CARRIER_OFFSET = 6.0
+CARRIER_FORMULAS = [("Drain X", "Carrier Offset + Arm Used + U Centers * cos(Swing Used)"),
+                    ("Drain Y", "Carrier Offset + U Centers * sin(Swing Used)")]
+
+
 def clamp(v, low, high):
     return max(low, min(high, v))
 
@@ -142,16 +148,19 @@ SEAT_IN = (0.775, 0.812)        # inner and outer radius of the ring in the top 
 SEAT_OUT = (0.85, 1.3)          # and of the one in the back of the wall flange
 
 
+SEAT_T = 0.08                   # thickness of both
+
+
 def inlet_seat():
     """(radius, z) outline, flush with the top of the inlet nut."""
     a, b = SEAT_IN
-    return [(a, INLET_Z - 0.08), (b, INLET_Z - 0.08), (b, INLET_Z), (a, INLET_Z)]
+    return [(a, INLET_Z - SEAT_T), (b, INLET_Z - SEAT_T), (b, INLET_Z), (a, INLET_Z)]
 
 
 def outlet_seat():
     """(radius, x) outline, flush with the wall side of the flange."""
     a, b = SEAT_OUT
-    return [(a, 0.0), (b, 0.0), (b, -0.08), (a, -0.08)]
+    return [(a, 0.0), (b, 0.0), (b, -SEAT_T), (a, -SEAT_T)]
 
 
 def ring_area(seat):

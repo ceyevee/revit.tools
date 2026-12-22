@@ -139,6 +139,18 @@ def expect_stop(name, broken, text, **more):
     check(name, kind == "warn" and not saved and text in report, u"{} {} saved={}\n{}".format(kind, msg, saved, report))
 
 
+# --faults=1/4: only that share of the long fault sweep (run_all.sh runs the shares side by side)
+PART = [tuple(int(v) for v in a.split("=")[1].split("/")) for a in sys.argv if a.startswith("--faults=")]
+PART = (PART[0][0] - 1, PART[0][1]) if PART else None
+
+
+def finish():
+    print("PTRAP FAIL" if fails else "PTRAP PASS")
+    for f in fails:
+        print(f)
+    sys.exit(1 if fails else 0)
+
+
 report = expect_ok("everything works", (), u"hosted on the line, plane 1")
 if "--show" in sys.argv:
     print(report)
@@ -147,9 +159,58 @@ expect_ok("only alignment", ("faces", "built", "drift"), u"aligned to the line, 
 expect_ok("no dimension to the elbow", ("lineardim",), u"plane, elbow aligned to it")
 expect_ok("no symbol face references", ("symbolfaces",), u"Drain connector placed")
 expect_ok("radius only connectors", ("diameter",), u"Drain connector placed")
-expect_stop("no hinge way", ("faces", "built", "align"), u"No hinge method worked")
-expect_stop("no connectors", ("connectors",), u"outlet connector can't be placed")
+expect_ok("face refuses the part, sketch plane takes it", ("facehost",), u"sketch plane on the line, plane 1")
+expect_ok("line faces only in a view", ("viewonly",), u"face reference (up)")
+expect_ok("only a face looking down", ("downonly",), u"turned right side up")
+expect_ok("no line geometry at all", ("nosolid",), u"face number")
+expect_ok("level refuses the part", ("levelhost",), u"placed on a point")
+expect_ok("no sketch plane on the level", ("levelsketch",), u"line drawn on a loose plane")
+expect_ok("face without edge", ("edges",), u"no edge: placed")
+expect_ok("nested faces take no connector", ("deep",), u"Drain connector placed: on its own carrier")
+expect_ok("nested faces have no reference", ("norefs",), u"on its own carrier")
+expect_ok("dimension accepted but the elbow stays put", ("stuckdim",), u"plane, elbow aligned to it")
+expect_stop("project test can't run", ("projects",), u"Project test ran to the end")
+expect_ok("only an angle on the part", ("faces", "built", "align"), u"angle on the part itself")
+
+# whatever is missing, the run goes on to the end, reports everything and hands over nothing
+AFTER = u"Project test: Saved as Plumbing Fixture"
+expect_stop("no hinge way", ("faces", "built", "align", "partangle"), u"CI P-Trap Elbow turns: none of the")
+for name, broken in (("no hinge", ("faces", "built", "align", "partangle")), ("no slide", ("lineardim", "align")),
+                     ("no angle dimension", ("angular",)), ("no connectors", ("connectors",))):
+    if name == "no slide":
+        F.Create.NewLinearDimension, keep = F.Create.NewAlignment, F.Create.NewLinearDimension
+    expect_stop(name + " still tests the rest", broken, AFTER)
+    if name == "no slide":
+        F.Create.NewLinearDimension = keep
 expect_stop("no template", (), u"Can't find 'Generic Model.rft'", template=False)
+
+# faults: one change, or one commit, goes wrong anywhere in the run. The report must always be written, every
+# document closed, and nothing called good unless all of it passed. (Run 1 in Revit broke exactly this.)
+F.FAULT["n"], F.FAULT["commits"] = 0, 0
+click()
+total, commits = F.FAULT["n"], F.FAULT["commits"]
+some = 5
+spots = [("at", 1 + n * total // some) for n in range(some)] + [("commit", 1 + n * commits // some) for n in range(some)]
+if PART:
+    some = 70
+    spots = [("at", 1 + n * total // some) for n in range(some)] + [
+        ("commit", 1 + n * commits // some) for n in range(some)] + [
+        ("at", n) for n in range(1, 260, 5)] + [("commit", n) for n in range(1, 40)]
+    spots = spots[PART[0]::PART[1]]
+for kind, n in spots:
+    F.FAULT.update({"n": 0, "commits": 0, "at": None, "commit": None})
+    F.FAULT[kind] = n
+    label = "fault {} {}".format(kind, n)
+    try:
+        k, msg, report, saved = click()
+    except Exception as ex:
+        check(label, False, "got out of the button: {!r}".format(ex))
+        continue
+    check(label + " report", u"checks passed" in report, msg)
+    check(label + " verdict", (k == "ok") == (u"FAIL" not in report and u"STOPPED" not in report), report[:300])
+F.FAULT.update({"n": 0, "commits": 0, "at": None, "commit": None})
+if PART:
+    finish()
 
 
 # 3. mutations: a wrong family must not pass its own test
@@ -158,7 +219,7 @@ def mutated(name, attr, value):
     setattr(pt, attr, value)
     try:
         kind, msg, report, saved = click()
-        check("mutation caught: " + name, kind == "warn" and ("FAIL" in report or "STOPPED" in report), msg)
+        check("mutation caught: " + name, kind == "warn" and not saved and ("FAIL" in report or "STOPPED" in report), msg)
     finally:
         setattr(pt, attr, keep)
 
@@ -178,7 +239,4 @@ F.FAILURES.append(F.Message(u"Elements are slightly off axis", F.FailureSeverity
 kind, msg, report, saved = click()
 check("a warning is written down", u"slightly off axis" in report)
 
-print("PTRAP FAIL" if fails else "PTRAP PASS")
-for f in fails:
-    print(f)
-sys.exit(1 if fails else 0)
+finish()

@@ -11,7 +11,10 @@ import math
 import os
 import re
 
-BROKEN = set()          # any of: faces, built, align, lineardim, symbolfaces, connectors, diameter, drift
+FAULT = {"n": 0, "at": None}      # makes the at-th change to any document throw
+BROKEN = set()          # any of: faces, built, align, lineardim, symbolfaces, connectors, diameter, drift, facehost, partangle,
+                        # linesketch, flip, angular, levelhost, levelsketch, point, deep, edges, nosolid, viewonly, downonly,
+                        # norefs, stuckdim, projects
 MIN_CURVE = 0.00256
 EPS = 1e-6
 
@@ -147,13 +150,16 @@ class Ref(object):
         self.kind, self.owner = kind, owner
         self.__dict__.update(more)
 
+    def ConvertToStableRepresentation(self, doc):
+        return "{}:{}".format(self.owner.UniqueId, self.kind)
+
 
 class Reference(object):
     @staticmethod
     def ParseFromStableRepresentation(doc, text):
         need("built" not in BROKEN, "The stable representation is not valid")
         uid, fid, kind = text.split(":")
-        need(kind == "SURFACE", "bad representation")
+        need(kind == "SURFACE" and fid in "0123", "bad representation")
         line = [e for e in doc.els.values() if e.UniqueId == uid][0]
         return Ref("lineface", line, up=fid == "1")
 
@@ -287,7 +293,7 @@ class FamilyManager(object):
         for n in used:
             need(p.inst or not self.params[n].inst, "a type formula reads the instance parameter " + n)
             need(p.name != n and p.name not in deps(self.params, n), "circular formula")
-        p.formula, p.code, p.used = text, code, used
+        p.formula, p.code, p.used = text, compile(code, p.name, "eval"), used
         self.doc.values()
 
     def AssociateElementParameterToFamilyParameter(self, ep, p):
@@ -319,7 +325,7 @@ def translate(text, params):
 
 
 FUNCS = {"f_if": lambda a, b, c: b if a else c, "f_or": lambda *a: int(any(a)), "f_not": lambda a: int(not a),
-         "f_and": lambda *a: int(all(a))}
+         "f_and": lambda *a: int(all(a)), "cos": math.cos, "sin": math.sin}
 
 
 # ---- elements
@@ -328,13 +334,25 @@ class ElementId(object):
         self.Value = n
 
 
+DEAD = "The referenced object is not valid, possibly because it has been deleted from the database"
+
+
 class Element(object):
+    """Like Revit's: unusable once its document closes, or it is deleted, or its creation is undone."""
     _next = [100]
+
+    def __getattribute__(self, name):
+        get = object.__getattribute__
+        if name[0] != "_" and name not in ("alive", "doc"):
+            need(get(self, "alive") and not get(self, "doc").closed, DEAD)
+        return get(self, name)
+    alive = True
 
     def __init__(self, doc):
         doc.edit()
         Element._next[0] += 1
-        self.doc, self.Id, self.own, self.driven = doc, ElementId(Element._next[0]), {}, {}
+        self.doc = doc
+        self.Id, self.own, self.driven = ElementId(Element._next[0]), {}, {}
         self.UniqueId = "uid{}".format(Element._next[0])
         doc.els[self.Id.Value] = self
 
@@ -353,7 +371,7 @@ class Element(object):
 class ReferencePlane(Element):
     def __init__(self, doc, normal, origin):
         Element.__init__(self, doc)
-        self.Normal, self.o, self.dim = normal, origin, None
+        self.Normal, self.o, self.dims = normal, origin, {}
 
     def GetPlane(self):
         return Plane.CreateByNormalAndOrigin(self.Normal, self.o)
@@ -362,7 +380,17 @@ class ReferencePlane(Element):
         return Ref("plane", self)
 
     def at(self, vals):
-        return XYZ(-vals[self.dim], 0, 0) if self.dim else self.o
+        return moved(self.o, self.dims, vals)
+
+    def now(self):
+        return self.at(self.doc.values())
+
+
+def moved(o, dims, vals):
+    p = {"X": o.X, "Y": o.Y}
+    for axis, (base, sign, name) in dims.items():
+        p[axis] = base + sign * vals[name]
+    return XYZ(p["X"], p["Y"], o.Z)
 
 
 class ViewType(object):
@@ -385,7 +413,22 @@ class SketchPlane(Element):
     def Create(doc, plane):
         s = SketchPlane(doc)
         s.plane = plane
+        if isinstance(plane, ElementId):
+            need("levelsketch" not in BROKEN, "no sketch plane on this level")
+            s.plane = Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero)
+        if isinstance(plane, Ref):
+            need(plane.kind == "lineface" and "linesketch" not in BROKEN, "The reference is not a planar face")
         return s
+
+    def GetPlane(self):
+        if isinstance(self.plane, Ref):
+            return Plane.CreateByNormalAndOrigin(XYZ.BasisZ * (1 if self.plane.up else -1), XYZ.Zero)
+        return self.plane
+
+    def GetPlaneReference(self):
+        if not isinstance(self.plane, Ref):
+            return Ref("level", self, sketched=True)
+        return Ref("lineface", self.plane.owner, up=self.plane.up, sketched=True)
 
 
 class Color(object):
@@ -403,11 +446,32 @@ class Face(object):
     pass
 
 
+class Edge(object):
+    """A round edge. Its center is the face's center; the face's own Origin is off it, as Revit may do."""
+    def __init__(self, face):
+        self.face = face
+
+    def AsCurve(self):
+        a = Arc()
+        a.Center = self.face.true_center
+        return a
+
+
 class PlanarFace(Face):
-    def __init__(self, origin, normal, ref, fid=0, area=0.0):
+    """Geometry read before a change to the document can't be used after it."""
+    def __getattribute__(self, name):
+        get = object.__getattribute__
+        if name[0] != "_" and name != "ref":
+            doc, stamp = get(self, "_from")
+            need(not doc.closed and doc.stamp == stamp, "stale geometry")
+        return get(self, name)
+
+    def __init__(self, origin, normal, ref, fid=0, area=0.0, doc=None):
+        self._from = (doc, doc.stamp)
         self.Area = area
-        self.Origin, self.FaceNormal, self.Reference, self.Id = origin, normal, ref, fid
-        self.EdgeLoops = [["edge"], ["edge"]]
+        self.true_center, self.Origin = origin, origin + XYZ(0.01, 0.01, 0.01)
+        self.FaceNormal, self.Reference, self.Id = normal, ref, fid
+        self.EdgeLoops = [[Edge(self)], [Edge(self)]]
 
 
 class Solid(object):
@@ -427,6 +491,7 @@ class GeometryInstance(object):
 
 
 class Options(object):
+    View = None
     ComputeReferences = IncludeNonVisibleObjects = False
 
 
@@ -442,11 +507,15 @@ class Form(Element):
 
     def get_Geometry(self, opts):
         need(opts.ComputeReferences, "references were not asked for")
-        return [Solid([PlanarFace(o, n, Ref("face", self, path=(), index=i), area=self.area(i, self.doc.values()))
+        return [Solid([PlanarFace(o, n, Ref("face", self, path=(), index=i), area=self.area(i, self.doc.values()), doc=self.doc)
                        for i, (o, n) in enumerate(self.faces(self.doc.values()))])]
 
 
 class Extrusion(Form):
+    def area(self, i, vals):
+        loops = [[c.radius for c in lp if isinstance(c, Arc)] for lp in self.profile]
+        return math.pi * (loops[0][0] ** 2 - loops[1][0] ** 2) if loops[0] else 0.0
+
     has = Form.has + ("EXTRUSION_END_PARAM",)
 
     def faces(self, vals):
@@ -506,8 +575,13 @@ class ModelCurve(Element):
     def get_Geometry(self, opts):
         need(self.is_ref, "not a reference line")
         ref = (lambda up: None) if "faces" in BROKEN else (lambda up: Ref("lineface", self, up=up))
-        return [Solid([PlanarFace(XYZ.Zero, XYZ.BasisZ * -1, ref(False), 0), PlanarFace(XYZ.Zero, XYZ.BasisZ, ref(True), 1),
-                       PlanarFace(XYZ.Zero, XYZ.BasisY, ref(True), 2)])]
+        if "nosolid" in BROKEN or "viewonly" in BROKEN and not opts.View:
+            return []
+
+        def face(n, fid, up):
+            return PlanarFace(XYZ.Zero, n, ref(up), fid, doc=self.doc)
+        faces = [face(XYZ.BasisZ * -1, 0, False), face(XYZ.BasisZ, 1, True), face(XYZ.BasisY, 2, True)]
+        return [Solid(faces[:1] if "downonly" in BROKEN else faces)]
 
 
 class Dimension(Element):
@@ -522,7 +596,7 @@ class Dimension(Element):
         if self.kind == "angle":
             self.target.label = p.name
         else:
-            self.target.dim = p.name
+            self.target.dims[self.axis] = (self.base, self.sign, p.name)
 
     FamilyLabel = property(None, _label)
 
@@ -535,7 +609,7 @@ class FamilyInstance(Element):
     def __init__(self, doc, ref, loc, direction, sym):
         Element.__init__(self, doc)
         self.sym, self.sub, self.loc, self.dir = sym, sym.sub, loc, math.atan2(direction.Y, direction.X)
-        self.ref, self.dim, self.follow, self.pinned = ref, None, None, False
+        self.ref, self.dims, self.plane, self.follow, self.pinned = ref, {}, None, None, False
         self.Host = None
 
     def LookupParameter(self, name):
@@ -543,6 +617,20 @@ class FamilyInstance(Element):
         if p is None or not p.inst:
             return None
         return EParam(self, name, p.spec)
+
+    CanFlipWorkPlane = True
+    flipped = False
+    label = None
+
+    @property
+    def IsWorkPlaneFlipped(self):
+        return self.flipped
+
+    @IsWorkPlaneFlipped.setter
+    def IsWorkPlaneFlipped(self, v):
+        self.doc.edit()
+        need("flip" not in BROKEN, "Work plane cannot be flipped for this instance.")
+        self.flipped = v
 
     def GetReferences(self, kind):
         return [Ref("inst", self, which=kind)]
@@ -559,16 +647,18 @@ class FamilyInstance(Element):
         o, a = self.loc, self.dir
         if self.ref is not None and self.ref.kind == "lineface":
             a = self.ref.owner.angle(vals)
-            if not self.ref.up:
+            if self.ref.up == self.flipped:
                 t = turn(o, a)
                 return Transform(o, t.BasisX, t.BasisY * -1, t.BasisZ * -1)
+        if self.label:
+            a = vals[self.label]
         if self.follow:
             a = self.follow.angle(vals)
             if "drift" in BROKEN and not self.pinned:
                 o = XYZ(0.01 * a, 0, 0)
-        if self.dim:
-            plane = isinstance(self.dim, ReferencePlane)
-            o = self.dim.at(vals) if plane else XYZ(-vals[self.dim], 0, 0)
+        if self.plane:
+            o = self.plane.at(vals)
+        o = moved(o, self.dims if "stuckdim" not in BROKEN else {}, vals)
         return turn(o, a)
 
     def get_Geometry(self, opts):
@@ -609,8 +699,10 @@ class ConnectorElement(Element):
         return ("CONNECTOR_RADIUS",) if "diameter" in BROKEN else ("CONNECTOR_DIAMETER", "CONNECTOR_RADIUS")
 
     @staticmethod
-    def CreatePipeConnector(doc, system, ref, edge):
+    def CreatePipeConnector(doc, system, ref, edge=None):
         need(ref.kind == "face" and ref.good and "connectors" not in BROKEN, "The reference is not a planar face")
+        need(edge is None or "edges" not in BROKEN, "The edge does not belong to the face")
+        need(len(ref.path) < 2 or "deep" not in BROKEN, "The reference is not a planar face")
         c = ConnectorElement(doc)
         c.ref = ref
         return c
@@ -639,7 +731,7 @@ class ConnectorElement(Element):
         return d / 2 if d else self.read("CONNECTOR_RADIUS", v, 0)
 
 
-Ref.good = True
+Ref.good, Ref.sketched = True, False
 
 
 # ---- documents
@@ -649,6 +741,13 @@ class ProfilePlaneLocation(object):
 
 class FamilyPlacementType(object):
     OneLevelBased, WorkPlaneBased = "OneLevelBased", "WorkPlaneBased"
+
+
+class ElementTransformUtils(object):
+    @staticmethod
+    def RotateElement(doc, eid, axis, angle):
+        doc.edit()
+        doc.els[eid.Value].dir += angle
 
 
 class Structure(object):
@@ -698,7 +797,7 @@ class Create(object):
         check_loops(profile, sk.plane)
         need(end > 0, "no thickness")
         f = Extrusion(self.doc)
-        f.plane, f.own["EXTRUSION_END_PARAM"] = sk.plane, end
+        f.plane, f.profile, f.own["EXTRUSION_END_PARAM"] = sk.plane, profile, end
         pts = [c.a for c in profile[0]]
         f.center = XYZ(sum(p.X for p in pts) / len(pts), sum(p.Y for p in pts) / len(pts),
                        sum(p.Z for p in pts) / len(pts))
@@ -726,11 +825,13 @@ class Create(object):
         return ModelCurve(self.doc, curve)
 
     def NewReferencePlane(self, a, b, cut, view):
-        return ReferencePlane(self.doc, XYZ.BasisX, XYZ(a.X, 0, 0))
+        return ReferencePlane(self.doc, *((XYZ.BasisX, XYZ(a.X, 0, 0)) if a.X == b.X else (XYZ.BasisY, XYZ(0, a.Y, 0))))
 
     def NewAngularDimension(self, view, arc, r1, r2):
-        need(r1.kind == "plane" and r2.kind == "line", "invalid reference")
-        a = r2.owner.angle(self.doc.values())
+        need("angular" not in BROKEN, "Failed to create the dimension")
+        need(r1.kind == "plane" and (r2.kind == "line" or r2.kind == "inst" and "partangle" not in BROKEN),
+             "invalid reference")
+        a = r2.owner.angle(self.doc.values()) if r2.kind == "line" else r2.owner.dir
         need(near(arc.center, XYZ.Zero) and near(arc.b, XYZ(math.cos(a), math.sin(a)) * arc.radius)
              and abs(arc.a.Y) < EPS, "the arc doesn't span the references")
         return Dimension(self.doc, "angle", r2.owner, a)
@@ -738,8 +839,16 @@ class Create(object):
     def NewLinearDimension(self, view, line, refs):
         need("lineardim" not in BROKEN or refs[1].kind == "plane", "invalid reference")
         need(refs[0].kind == "plane" and refs[1].kind in ("inst", "plane"), "invalid reference")
-        o = refs[1].owner.loc if refs[1].kind == "inst" else refs[1].owner.o
-        return Dimension(self.doc, "length", refs[1].owner, abs(o.X))
+        a, b = refs[0].owner, refs[1].owner
+        axis = "X" if abs(a.Normal.X) > 0.5 else "Y"
+        need(refs[1].kind == "plane" or refs[1].which == {"X": "CenterLeftRight", "Y": "CenterFrontBack"}[axis],
+             "the references are not parallel")
+        base = getattr(a.now(), axis)
+        span = getattr(b.loc if refs[1].kind == "inst" else b.o, axis) - base
+        need(abs(span) > MIN_CURVE, "no distance to dimension")
+        d = Dimension(self.doc, "length", b, abs(span))
+        d.axis, d.base, d.sign = axis, base, 1 if span > 0 else -1
+        return d
 
     def NewAlignment(self, view, a, b):
         self.doc.edit()
@@ -750,12 +859,18 @@ class Create(object):
             b.owner.pinned = True
         elif a.kind == "plane" and b.kind == "inst" and b.which == "CenterLeftRight":
             need(near(b.owner.loc, a.owner.o), "not aligned")
-            b.owner.dim = a.owner
+            b.owner.plane = a.owner
 
     def NewFamilyInstance(self, *a):
         if len(a) == 4 and isinstance(a[0], Ref):
             ref, loc, direction, sym = a
             need(sym.wpb, "the family is not work plane based")
+            need("facehost" not in BROKEN or ref.kind != "lineface" or ref.sketched, "can't get the face")
+            need("levelhost" not in BROKEN or ref.kind != "level", "The reference is not a face")
+        elif len(a) == 3:
+            loc, sym, _ = a
+            ref, direction = None, XYZ.BasisX
+            need("point" not in BROKEN, "can't place at a point")
         else:
             loc, sym, _, _ = a
             ref, direction = None, XYZ.BasisX
@@ -767,7 +882,7 @@ class Create(object):
 class Document(object):
     def __init__(self, app, family, title):
         self.Application, self.family, self.els, self.open, self.PathName = app, family, {}, None, ""
-        self.Title, self.closed, self.busy = title, False, True
+        self.Title, self.closed, self.busy, self.stamp = title, False, True, 0
         self.FamilyCreate = self.Create = Create(self)
         self.fm = self.FamilyManager = FamilyManager(self)
         lv = Level(self)
@@ -778,7 +893,19 @@ class Document(object):
                 ReferencePlane(self, n, XYZ.Zero)
         self.level, self.busy = lv, False
 
+    def __eq__(self, other):         # Revit's Document.Equals throws once the document is closed (run 1, 2026-12-22)
+        need(not (self.closed or getattr(other, "closed", False)), "The referenced object is not valid")
+        return self is other
+
+    def __ne__(self, other):
+        return not self == other
+
+    def __hash__(self):
+        return id(self)
+
     def edit(self):
+        FAULT["n"] += 1
+        need(FAULT["n"] != FAULT["at"], "injected fault")
         need(self.busy or self.open, "Modifying the document needs an open transaction")
         need(not self.closed, "the document is closed")
 
@@ -790,7 +917,7 @@ class Document(object):
 
     def Delete(self, eid):
         self.edit()
-        del self.els[eid.Value]
+        self.els.pop(eid.Value).alive = False
 
     def Regenerate(self):
         self.edit()
@@ -817,7 +944,9 @@ class Document(object):
             for i, (o, n) in enumerate(f.faces(vals)):
                 r = Ref("face", f, path=path, index=i)
                 r.good = not (bad_refs and not flat)
-                faces.append(PlanarFace(t.OfPoint(o), t.OfVector(n), r, area=f.area(i, vals)))
+                if "norefs" in BROKEN and len(path) > 1:
+                    r = None
+                faces.append(PlanarFace(t.OfPoint(o), t.OfVector(n), r, area=f.area(i, vals), doc=path[0].doc))
             out.append(Solid(faces))
         for i in self.of(FamilyInstance):
             it = i.GetTransform(vals)
@@ -920,12 +1049,25 @@ class _FailureOptions(object):
         pass
 
 
+def copy(state):
+    out = dict(state)
+    for k in ("own", "driven", "dims"):
+        if k in out:
+            out[k] = dict(out[k])
+    return out
+
+
 class Transaction(object):
     def __init__(self, doc, name):
         self.doc, self.name, self.opts, self.state = doc, name, _FailureOptions(), 0
 
     def Start(self):
+        need(not self.doc.closed, DEAD)
         need(not self.doc.open, "a transaction is already open")
+        fm = self.doc.fm
+        self.before = (dict(self.doc.els), [(e, copy(e.__dict__)) for e in self.doc.els.values()],
+                       dict(fm.params), [(p, dict(p.__dict__)) for p in fm.params.values()],
+                       [(t, t.Name, dict(t.vals)) for t in fm.Types], fm._cur)
         self.doc.open, self.state = self, 1
 
     def GetFailureHandlingOptions(self):
@@ -940,14 +1082,62 @@ class Transaction(object):
     def HasEnded(self):
         return self.state > 1
 
+    def undo(self):
+        """Puts everything back. What was created in the transaction is dead afterwards."""
+        els, olds, params, pvals, types, cur = self.before
+        for k, e in self.doc.els.items():
+            if k not in els:
+                e.alive = False
+        self.doc.els = els
+        for e, d in olds:
+            e.__dict__.clear()
+            e.__dict__.update(d)
+        fm = self.doc.fm
+        fm.params = params
+        for p, d in pvals:
+            p.__dict__.clear()
+            p.__dict__.update(d)
+        fm.Types, fm._cur = [x[0] for x in types], cur
+        for ft, name, vals in types:
+            ft.Name, ft.vals = name, vals
+
     def RollBack(self):
+        need(self.state == 1, "the transaction is not open")
+        self.undo()
+        self.doc.stamp += 1
         self.doc.open, self.state = None, 2
 
     def Commit(self):
+        FAULT["commits"] = FAULT.get("commits", 0) + 1
+        if FAULT["commits"] == FAULT.get("commit"):
+            FAILURES.append(Message(u"injected failure", FailureSeverity.Error))
         res = self.opts.pre.PreprocessFailures(_Accessor()) if self.opts.pre else 0
         del FAILURES[:]
+        if res:
+            self.undo()
+        self.doc.stamp += 1
         self.doc.open, self.state = None, 2
         return TransactionStatus.RolledBack if res else TransactionStatus.Committed
+
+
+class SubTransaction(Transaction):
+    """Inside an open transaction. Rolling it back undoes only what came after its Start."""
+    def __init__(self, doc):
+        Transaction.__init__(self, doc, "sub")
+
+    def Start(self):
+        need(self.doc.open, "a sub-transaction needs an open transaction")
+        outer, self.doc.open = self.doc.open, None
+        Transaction.Start(self)
+        self.doc.open, self.outer = outer, outer
+
+    def RollBack(self):
+        Transaction.RollBack(self)
+        self.doc.open = self.outer
+
+    def Commit(self):
+        need(self.state == 1, "the sub-transaction is not open")
+        self.state = 2
 
 
 class Application(object):
@@ -961,6 +1151,7 @@ class Application(object):
         return self._add(Document(self, True, "Family"))
 
     def NewProjectDocument(self, units):
+        need("projects" not in BROKEN, "no new project")
         return self._add(Document(self, False, "Project"))
 
     def _add(self, d):
