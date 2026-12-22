@@ -31,6 +31,7 @@ Edit loop = `--quick`. Hand over only on a full pass. The output ends with REVIT
 | `lib/ci_valvepicker.py` | Swap Valve's valve list (catalog, recent, same-system filter, search name+palette only). Pure Python. |
 | `CI Tools.tab/Piping.panel/Swap Valve.pushbutton/script.py` | The big tool (~1.7k lines). Test hooks: `__ci_test__`. History: `docs/swap-valve.md`. |
 | `CI Tools.tab/Dev.panel/Dev.pulldown/Swap Valve Test.pushbutton/` | In-Revit self-test: builds runs, drives Swap Valve (via `__ci_test__` hooks), checks, rolls back, writes a report. Click = quick (~10 cases), Shift+click = every case. Saves part picks to `Documents\CI Tools Snapshots\SwapValveTest plan.json`. |
+| `.claude/skills/` | The only copy of the three guides: `ci-tools-build`, `ci-tools-sim-testing`, `revit-fab-api`. Claude loads them; other assistants open them. |
 | `archive/` | Retired buttons + table of reusable functions. Never delete a tool, move it here. |
 | `assets/icons/` | `icon-source.html` (SVGs) + `render_icons.js <out>` -> 96x96 PNGs. Gray #3a3f45 + blue #1f74c8; Dev orange #e07b24. |
 | `checks/run_all.sh` | Runner (parallel; `--quick` / full). |

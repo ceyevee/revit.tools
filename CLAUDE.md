@@ -6,6 +6,8 @@ extension folder (`%APPDATA%\pyRevit\Extensions\CI Tools.extension`); only `CI T
 - Rules and decisions (who Chris is, plan-before-build, push approval, cloud only): ceyevee/MASTER-KNOWLEDGE-BASE
   `Shared/Start.md`, then `Shared/Preferences.md` and `Shared/Revit.md`. They win over this file.
 - Map, setup, checks, handoff checklist: `QUICKSTART.md`. Read it instead of exploring the repo.
+- Skills (build steps, sim testing, fab API): `.claude/skills/*/SKILL.md`. This is the only copy: edit it in the same PR as
+  the code it describes. Assistants that don't load them automatically: open the one that fits before building.
 - Swap Valve history and Revit-confirmed facts: `docs/swap-valve.md` (read before touching Swap Valve,
   `lib/ci_connect.py` or the Swap Valve Test). Restore points: `docs/restore-points.md`.
 
