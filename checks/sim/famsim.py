@@ -1,0 +1,968 @@
+# -*- coding: utf-8 -*-
+"""A small stand-in for Revit's family editor, for the P-Trap Builder. It is NOT Revit.
+
+It does the family math for real: types, instance values, formulas, nested families, labeled dimensions,
+hinges on reference lines and connectors that ride on faces of nested parts. It also refuses what Revit is
+documented to refuse: edits outside a transaction, loading inside one, open or too short profiles, a sketch off
+its plane, a type formula that reads an instance parameter, a label whose value doesn't match the drawing.
+What it can't tell is which hinge methods Revit itself accepts, so BROKEN lets a test switch methods off."""
+from __future__ import division
+import math
+import os
+import re
+
+BROKEN = set()          # any of: faces, built, align, lineardim, symbolfaces, connectors, diameter, drift
+MIN_CURVE = 0.00256
+EPS = 1e-6
+
+
+class ApiError(Exception):
+    pass
+
+
+def need(ok, text):
+    if not ok:
+        raise ApiError(text)
+
+
+class XYZ(object):
+    def __init__(self, x=0.0, y=0.0, z=0.0):
+        self.X, self.Y, self.Z = float(x), float(y), float(z)
+
+    def __add__(self, o):
+        return XYZ(self.X + o.X, self.Y + o.Y, self.Z + o.Z)
+
+    def __sub__(self, o):
+        return XYZ(self.X - o.X, self.Y - o.Y, self.Z - o.Z)
+
+    def __mul__(self, k):
+        return XYZ(self.X * k, self.Y * k, self.Z * k)
+
+    def DotProduct(self, o):
+        return self.X * o.X + self.Y * o.Y + self.Z * o.Z
+
+    def CrossProduct(self, o):
+        return XYZ(self.Y * o.Z - self.Z * o.Y, self.Z * o.X - self.X * o.Z, self.X * o.Y - self.Y * o.X)
+
+    def GetLength(self):
+        return math.sqrt(self.DotProduct(self))
+
+
+XYZ.Zero, XYZ.BasisX, XYZ.BasisY, XYZ.BasisZ = XYZ(), XYZ(1, 0, 0), XYZ(0, 1, 0), XYZ(0, 0, 1)
+
+
+def near(a, b, tol=EPS):
+    return (a - b).GetLength() < tol
+
+
+class Transform(object):
+    def __init__(self, o, x, y, z):
+        self.Origin, self.BasisX, self.BasisY, self.BasisZ = o, x, y, z
+
+    def OfVector(self, v):
+        return self.BasisX * v.X + self.BasisY * v.Y + self.BasisZ * v.Z
+
+    def OfPoint(self, p):
+        return self.Origin + self.OfVector(p)
+
+    def Multiply(self, t):
+        return Transform(self.OfPoint(t.Origin), self.OfVector(t.BasisX), self.OfVector(t.BasisY),
+                         self.OfVector(t.BasisZ))
+
+
+Transform.Identity = Transform(XYZ.Zero, XYZ.BasisX, XYZ.BasisY, XYZ.BasisZ)
+
+
+def turn(origin, angle):
+    c, s = math.cos(angle), math.sin(angle)
+    return Transform(origin, XYZ(c, s, 0), XYZ(-s, c, 0), XYZ.BasisZ)
+
+
+# ---- curves and profiles
+class Curve(object):
+    Reference = None
+
+    def GetEndPointReference(self, i):
+        return Ref("end", self.owner, index=i)
+
+
+class Line(Curve):
+    @staticmethod
+    def CreateBound(a, b):
+        need((b - a).GetLength() > MIN_CURVE, "curve too short")
+        c = Line()
+        c.a, c.b, c.pts = a, b, [a, b]
+        return c
+
+
+class Arc(Curve):
+    @staticmethod
+    def Create(a, b, mid):
+        n = (b - a).CrossProduct(mid - a)
+        need(n.GetLength() > 1e-9, "arc points are in line")
+        c = Arc()
+        c.a, c.b, c.mid, c.pts = a, b, mid, [a, mid, b]
+        u, v = b - a, mid - a
+        uu, vv, uv = u.DotProduct(u), v.DotProduct(v), u.DotProduct(v)
+        d = 2 * (uu * vv - uv * uv)
+        c.center = a + u * (vv * (uu - uv) / d) + v * (uu * (vv - uv) / d)
+        c.radius = (a - c.center).GetLength()
+        return c
+
+
+class _Array(list):
+    Append = list.append
+
+
+class CurveArray(_Array):
+    pass
+
+
+class CurveArrArray(_Array):
+    pass
+
+
+class ReferenceArray(_Array):
+    pass
+
+
+def check_loops(profile, plane):
+    for lp in profile:
+        for i, c in enumerate(lp):
+            need(near(c.b, lp[(i + 1) % len(lp)].a), "the loop isn't closed")
+            for p in c.pts:
+                need(abs((p - plane.Origin).DotProduct(plane.Normal)) < EPS, "the sketch is off its plane")
+
+
+class Plane(object):
+    @staticmethod
+    def CreateByNormalAndOrigin(n, o):
+        p = Plane()
+        p.Normal, p.Origin = n, o
+        return p
+
+
+class Ref(object):
+    def __init__(self, kind, owner, **more):
+        self.kind, self.owner = kind, owner
+        self.__dict__.update(more)
+
+
+class Reference(object):
+    @staticmethod
+    def ParseFromStableRepresentation(doc, text):
+        need("built" not in BROKEN, "The stable representation is not valid")
+        uid, fid, kind = text.split(":")
+        need(kind == "SURFACE", "bad representation")
+        line = [e for e in doc.els.values() if e.UniqueId == uid][0]
+        return Ref("lineface", line, up=fid == "1")
+
+
+# ---- parameters
+class Named(object):
+    def __init__(self, name):
+        self.name = name
+
+    def __repr__(self):
+        return self.name
+
+
+def names(cls, text):
+    for n in text.split():
+        setattr(cls, n, Named(cls.__name__ + "." + n))
+
+
+class BuiltInParameter(object):
+    pass
+
+
+names(BuiltInParameter, "FAMILY_WORK_PLANE_BASED FAMILY_ALWAYS_VERTICAL IS_VISIBLE_PARAM MATERIAL_ID_PARAM "
+      "EXTRUSION_END_PARAM CONNECTOR_DIAMETER CONNECTOR_RADIUS SYMBOL_NAME_PARAM")
+
+
+class BuiltInCategory(object):
+    OST_PlumbingFixtures = "Plumbing Fixtures"
+
+
+class Category(object):
+    @staticmethod
+    def GetCategory(doc, c):
+        return c
+
+
+class SpecTypeId(object):
+    class Boolean(object):
+        YesNo = "yesno"
+
+    class Reference(object):
+        Material = "material"
+    Length, Angle = "length", "angle"
+
+
+class GroupTypeId(object):
+    pass
+
+
+names(GroupTypeId, "Visibility Materials Geometry Constraints Data")
+
+
+class EParam(object):
+    """A parameter of an element inside a family."""
+    def __init__(self, el, key, spec):
+        self.el, self.key, self.spec = el, key, spec
+
+    def Set(self, v):
+        self.el.doc.edit()
+        self.el.own[self.key] = v
+
+    def AsString(self):
+        return self.el.own[self.key]
+
+
+class FamilyParameter(object):
+    def __init__(self, name, spec, inst):
+        self.name, self.spec, self.inst, self.formula = name, spec, inst, None
+
+
+class FamilyType(object):
+    def __init__(self, fm, name):
+        self.fm, self.Name, self.vals = fm, name, {}
+
+    def AsInteger(self, p):
+        return int(self.fm.doc.values()[p.name])
+
+
+class FamilyManager(object):
+    def __init__(self, doc):
+        self.doc, self.params, self.Types, self._cur = doc, {}, [], None
+
+    @property
+    def CurrentType(self):
+        return self._cur
+
+    @CurrentType.setter
+    def CurrentType(self, t):
+        self.doc.edit()
+        # instance values stay with each type in Revit; keep the simple rule: every type has its own values
+        self._cur = t
+
+    def NewType(self, name):
+        self.doc.edit()
+        need(name not in [t.Name for t in self.Types], "type name in use")
+        t = FamilyType(self, name)
+        if self._cur:
+            t.vals.update(self._cur.vals)
+        self.Types.append(t)
+        self._cur = t
+        return t
+
+    def RenameCurrentType(self, name):
+        self.doc.edit()
+        need(name not in [t.Name for t in self.Types], "type name in use")
+        self._cur.Name = name
+
+    def AddParameter(self, name, group, spec, inst):
+        self.doc.edit()
+        need(isinstance(group, Named) and not isinstance(spec, Named), "group and spec are swapped")
+        need(name not in self.params, "parameter name in use")
+        p = self.params[name] = FamilyParameter(name, spec, inst)
+        for t in self.Types:
+            t.vals[name] = 0.0 if spec in ("length", "angle") else 0
+        return p
+
+    def get_Parameter(self, name):
+        return self.params.get(name)
+
+    def Set(self, p, v):
+        self.doc.edit()
+        need(self._cur is not None, "there is no current type")
+        need(p.formula is None, "the parameter is determined by a formula")
+        want = {"length": float, "angle": float, "yesno": int, "material": ElementId}[p.spec]
+        need(type(v) is want, "{} needs {}, got {}".format(p.name, want, type(v)))
+        self._cur.vals[p.name] = v
+
+    def SetFormula(self, p, text):
+        self.doc.edit()
+        code, used = translate(text, self.params)
+        for n in used:
+            need(p.inst or not self.params[n].inst, "a type formula reads the instance parameter " + n)
+            need(p.name != n and p.name not in deps(self.params, n), "circular formula")
+        p.formula, p.code, p.used = text, code, used
+        self.doc.values()
+
+    def AssociateElementParameterToFamilyParameter(self, ep, p):
+        self.doc.edit()
+        need(ep.spec == p.spec, "parameter types differ: {} / {}".format(ep.key, p.name))
+        ep.el.driven[ep.key] = p.name
+
+
+def deps(params, name):
+    p = params[name]
+    out = set()
+    for n in (p.used if p.formula else ()):
+        out |= set([n]) | deps(params, n)
+    return out
+
+
+def translate(text, params):
+    used, spots = [], []
+    for n in sorted(params, key=len, reverse=True):
+        pat = r"(?<![A-Za-z]){}(?![A-Za-z])".format(re.escape(n))
+        if re.search(pat, text):
+            spots.append(n)
+            used.append(n)
+            text = re.sub(pat, "@{}@".format(len(spots) - 1), text)
+    for f in ("if", "or", "not", "and"):
+        text = re.sub(r"\b{}\(".format(f), "f_{}(".format(f), text)
+    need(not re.search(r"[A-Za-z ]*[A-Z][a-z]+", text), "unknown name in formula: " + text)
+    return re.sub(r"@(\d+)@", lambda m: "v[{!r}]".format(spots[int(m.group(1))]), text), used
+
+
+FUNCS = {"f_if": lambda a, b, c: b if a else c, "f_or": lambda *a: int(any(a)), "f_not": lambda a: int(not a),
+         "f_and": lambda *a: int(all(a))}
+
+
+# ---- elements
+class ElementId(object):
+    def __init__(self, n):
+        self.Value = n
+
+
+class Element(object):
+    _next = [100]
+
+    def __init__(self, doc):
+        doc.edit()
+        Element._next[0] += 1
+        self.doc, self.Id, self.own, self.driven = doc, ElementId(Element._next[0]), {}, {}
+        self.UniqueId = "uid{}".format(Element._next[0])
+        doc.els[self.Id.Value] = self
+
+    def read(self, key, vals, default=None):
+        return vals[self.driven[key]] if key in self.driven else self.own.get(key, default)
+
+    def get_Parameter(self, bip):
+        key = bip.name.split(".")[1]
+        spec = {"IS_VISIBLE_PARAM": "yesno", "MATERIAL_ID_PARAM": "material", "SYMBOL_NAME_PARAM": "text"}.get(
+            key, "length")
+        return EParam(self, key, spec) if key in self.has else None
+
+    has = ()
+
+
+class ReferencePlane(Element):
+    def __init__(self, doc, normal, origin):
+        Element.__init__(self, doc)
+        self.Normal, self.o, self.dim = normal, origin, None
+
+    def GetPlane(self):
+        return Plane.CreateByNormalAndOrigin(self.Normal, self.o)
+
+    def GetReference(self):
+        return Ref("plane", self)
+
+    def at(self, vals):
+        return XYZ(-vals[self.dim], 0, 0) if self.dim else self.o
+
+
+class ViewType(object):
+    FloorPlan = "FloorPlan"
+
+
+class ViewPlan(Element):
+    IsTemplate, ViewType = False, "FloorPlan"
+
+
+class Level(Element):
+    Elevation = 0.0
+
+    def GetPlaneReference(self):
+        return Ref("level", self)
+
+
+class SketchPlane(Element):
+    @staticmethod
+    def Create(doc, plane):
+        s = SketchPlane(doc)
+        s.plane = plane
+        return s
+
+
+class Color(object):
+    def __init__(self, r, g, b):
+        pass
+
+
+class Material(Element):
+    @staticmethod
+    def Create(doc, name):
+        return Material(doc).Id
+
+
+class Face(object):
+    pass
+
+
+class PlanarFace(Face):
+    def __init__(self, origin, normal, ref, fid=0, area=0.0):
+        self.Area = area
+        self.Origin, self.FaceNormal, self.Reference, self.Id = origin, normal, ref, fid
+        self.EdgeLoops = [["edge"], ["edge"]]
+
+
+class Solid(object):
+    def __init__(self, faces):
+        self.Faces = faces
+
+
+class GeometryInstance(object):
+    def __init__(self, inst):
+        self.inst, self.Transform = inst, inst.GetTransform()
+
+    def GetSymbolGeometry(self):
+        return self.inst.sub.geometry(self.inst.params(), (self.inst,), Transform.Identity, "symbolfaces" in BROKEN)
+
+    def GetInstanceGeometry(self):
+        return self.inst.sub.geometry(self.inst.params(), (self.inst,), self.Transform, True, flat=True)
+
+
+class Options(object):
+    ComputeReferences = IncludeNonVisibleObjects = False
+
+
+class Form(Element):
+    has = ("IS_VISIBLE_PARAM", "MATERIAL_ID_PARAM")
+
+    def faces(self, vals):
+        """(center, normal) of the flat faces."""
+        return []
+
+    def area(self, i, vals):
+        return 0.0
+
+    def get_Geometry(self, opts):
+        need(opts.ComputeReferences, "references were not asked for")
+        return [Solid([PlanarFace(o, n, Ref("face", self, path=(), index=i), area=self.area(i, self.doc.values()))
+                       for i, (o, n) in enumerate(self.faces(self.doc.values()))])]
+
+
+class Extrusion(Form):
+    has = Form.has + ("EXTRUSION_END_PARAM",)
+
+    def faces(self, vals):
+        end = self.read("EXTRUSION_END_PARAM", vals)
+        need(end > 0, "the extrusion has no thickness")
+        n = self.plane.Normal
+        c = self.center
+        return [(c, n * -1), (c + n * end, n)]
+
+
+class Revolution(Form):
+    def area(self, i, vals):
+        return self.areas[i]
+
+    def faces(self, vals):
+        d = (self.axis.b - self.axis.a) * (1 / (self.axis.b - self.axis.a).GetLength())
+        out = []
+        pts = [c.a for c in self.loop]
+        area, self.areas = 0, []
+        flat = [((p - self.axis.a).DotProduct(d), ((p - self.axis.a) - d * (p - self.axis.a).DotProduct(d)).GetLength())
+                for p in pts]
+        for i, (h, r) in enumerate(flat):
+            h2, r2 = flat[(i + 1) % len(flat)]
+            area += r * h2 - r2 * h
+        for i, (h, r) in enumerate(flat):
+            h2, r2 = flat[(i + 1) % len(flat)]
+            if abs(h - h2) < EPS:
+                sign = 1 if (r2 - r) * area < 0 else -1
+                out.append((self.axis.a + d * h, d * sign))
+                self.areas.append(abs(math.pi * (r2 ** 2 - r ** 2)))
+        return out
+
+
+class Sweep(Form):
+    pass
+
+
+class ModelCurve(Element):
+    def __init__(self, doc, curve):
+        Element.__init__(self, doc)
+        self.curve, self.is_ref, self.label = curve, False, None
+
+    def ChangeToReferenceLine(self):
+        self.doc.edit()
+        self.is_ref = True
+
+    @property
+    def GeometryCurve(self):
+        self.curve.owner = self
+        self.curve.Reference = Ref("line", self)
+        return self.curve
+
+    def angle(self, vals):
+        d = self.curve.b - self.curve.a
+        return vals[self.label] if self.label else math.atan2(d.Y, d.X)
+
+    def get_Geometry(self, opts):
+        need(self.is_ref, "not a reference line")
+        ref = (lambda up: None) if "faces" in BROKEN else (lambda up: Ref("lineface", self, up=up))
+        return [Solid([PlanarFace(XYZ.Zero, XYZ.BasisZ * -1, ref(False), 0), PlanarFace(XYZ.Zero, XYZ.BasisZ, ref(True), 1),
+                       PlanarFace(XYZ.Zero, XYZ.BasisY, ref(True), 2)])]
+
+
+class Dimension(Element):
+    def __init__(self, doc, kind, target, value):
+        Element.__init__(self, doc)
+        self.kind, self.target, self.value = kind, target, value
+
+    def _label(self, p):
+        self.doc.edit()
+        need(p.spec == ("angle" if self.kind == "angle" else "length"), "wrong label type")
+        need(abs(self.doc.values()[p.name] - self.value) < EPS, "Constraints are not satisfied")
+        if self.kind == "angle":
+            self.target.label = p.name
+        else:
+            self.target.dim = p.name
+
+    FamilyLabel = property(None, _label)
+
+
+class FamilyInstanceReferenceType(object):
+    CenterFrontBack, CenterLeftRight = "CenterFrontBack", "CenterLeftRight"
+
+
+class FamilyInstance(Element):
+    def __init__(self, doc, ref, loc, direction, sym):
+        Element.__init__(self, doc)
+        self.sym, self.sub, self.loc, self.dir = sym, sym.sub, loc, math.atan2(direction.Y, direction.X)
+        self.ref, self.dim, self.follow, self.pinned = ref, None, None, False
+        self.Host = None
+
+    def LookupParameter(self, name):
+        p = self.sub.fm.params.get(name)
+        if p is None or not p.inst:
+            return None
+        return EParam(self, name, p.spec)
+
+    def GetReferences(self, kind):
+        return [Ref("inst", self, which=kind)]
+
+    def params(self, vals=None):
+        """This instance's values for its own family's parameters."""
+        vals = vals or self.doc.values()
+        over = dict((n, self.read(n, vals)) for n, p in self.sub.fm.params.items()
+                    if p.inst and not p.formula and self.read(n, vals) is not None)
+        return self.sub.values(over, self.sym.type)
+
+    def GetTransform(self, vals=None):
+        vals = vals or self.doc.values()
+        o, a = self.loc, self.dir
+        if self.ref is not None and self.ref.kind == "lineface":
+            a = self.ref.owner.angle(vals)
+            if not self.ref.up:
+                t = turn(o, a)
+                return Transform(o, t.BasisX, t.BasisY * -1, t.BasisZ * -1)
+        if self.follow:
+            a = self.follow.angle(vals)
+            if "drift" in BROKEN and not self.pinned:
+                o = XYZ(0.01 * a, 0, 0)
+        if self.dim:
+            plane = isinstance(self.dim, ReferencePlane)
+            o = self.dim.at(vals) if plane else XYZ(-vals[self.dim], 0, 0)
+        return turn(o, a)
+
+    def get_Geometry(self, opts):
+        need(opts.ComputeReferences, "references were not asked for")
+        return [GeometryInstance(self)]
+
+    @property
+    def MEPModel(self):
+        return self
+
+    @property
+    def ConnectorManager(self):
+        return self
+
+    @property
+    def Connectors(self):
+        vals, t = self.params(), self.GetTransform()
+        out = []
+        for c in self.sub.of(ConnectorElement):
+            w = c.where(vals)
+            out.append(PlacedConnector(t.OfPoint(w.Origin), Transform(XYZ.Zero, None, None, t.OfVector(w.BasisZ))))
+        return out
+
+
+class PlacedConnector(object):
+    def __init__(self, o, cs):
+        self.Origin, self.CoordinateSystem = o, cs
+
+
+class Plumbing(object):
+    class PipeSystemType(object):
+        Sanitary = "Sanitary"
+
+
+class ConnectorElement(Element):
+    @property
+    def has(self):
+        return ("CONNECTOR_RADIUS",) if "diameter" in BROKEN else ("CONNECTOR_DIAMETER", "CONNECTOR_RADIUS")
+
+    @staticmethod
+    def CreatePipeConnector(doc, system, ref, edge):
+        need(ref.kind == "face" and ref.good and "connectors" not in BROKEN, "The reference is not a planar face")
+        c = ConnectorElement(doc)
+        c.ref = ref
+        return c
+
+    def where(self, vals):
+        t = Transform.Identity
+        for inst in self.ref.path:
+            t = t.Multiply(inst.GetTransform(vals))
+            vals = inst.params(vals)
+        need(self.ref.owner.read("IS_VISIBLE_PARAM", vals, 1), "the connector's face is hidden in this type")
+        o, n = self.ref.owner.faces(vals)[self.ref.index]
+        return Transform(t.OfPoint(o), None, None, t.OfVector(n))
+
+    @property
+    def CoordinateSystem(self):
+        return self.where(self.doc.values())
+
+    @property
+    def Origin(self):
+        return self.CoordinateSystem.Origin
+
+    @property
+    def Radius(self):
+        v = self.doc.values()
+        d = self.read("CONNECTOR_DIAMETER", v)
+        return d / 2 if d else self.read("CONNECTOR_RADIUS", v, 0)
+
+
+Ref.good = True
+
+
+# ---- documents
+class ProfilePlaneLocation(object):
+    Start = "Start"
+
+
+class FamilyPlacementType(object):
+    OneLevelBased, WorkPlaneBased = "OneLevelBased", "WorkPlaneBased"
+
+
+class Structure(object):
+    class StructuralType(object):
+        NonStructural = 0
+
+
+class UnitSystem(object):
+    Imperial = 0
+
+
+class Family(Element):
+    has = ("FAMILY_WORK_PLANE_BASED", "FAMILY_ALWAYS_VERTICAL")
+    FamilyCategory = "Generic Models"
+
+    @property
+    def FamilyPlacementType(self):
+        return "WorkPlaneBased" if self.own.get("FAMILY_WORK_PLANE_BASED") else "OneLevelBased"
+
+    def GetFamilySymbolIds(self):
+        return self.symbols
+
+
+class FamilySymbol(Element):
+    has = ("SYMBOL_NAME_PARAM",)
+    IsActive = False
+
+    def Activate(self):
+        self.doc.edit()
+        self.IsActive = True
+
+
+class SaveAsOptions(object):
+    OverwriteExistingFile = False
+
+
+class Create(object):
+    """Stands for doc.FamilyCreate, doc.Create and app.Create."""
+    def __init__(self, doc=None):
+        self.doc = doc
+
+    def NewCurveLoopsProfile(self, arrs):
+        check_loops(arrs, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero))
+        return arrs
+
+    def NewExtrusion(self, solid, profile, sk, end):
+        check_loops(profile, sk.plane)
+        need(end > 0, "no thickness")
+        f = Extrusion(self.doc)
+        f.plane, f.own["EXTRUSION_END_PARAM"] = sk.plane, end
+        pts = [c.a for c in profile[0]]
+        f.center = XYZ(sum(p.X for p in pts) / len(pts), sum(p.Y for p in pts) / len(pts),
+                       sum(p.Z for p in pts) / len(pts))
+        return f
+
+    def NewRevolution(self, solid, profile, sk, axis, a0, a1):
+        check_loops(profile, sk.plane)
+        need(a1 - a0 > 0, "empty revolution")
+        f = Revolution(self.doc)
+        f.loop, f.axis = profile[0], axis
+        return f
+
+    def NewSweep(self, solid, path, sk, profile, index, where):
+        for i, c in enumerate(path):
+            need(i == 0 or near(path[i - 1].b, c.a), "the path is broken")
+            for p in c.pts:
+                need(abs((p - sk.plane.Origin).DotProduct(sk.plane.Normal)) < EPS, "the path is off its plane")
+            if isinstance(c, Arc):
+                need(c.radius > abs(profile[0][0].radius), "the tube is wider than its bend")
+        f = Sweep(self.doc)
+        f.path = path
+        return f
+
+    def NewModelCurve(self, curve, sk):
+        return ModelCurve(self.doc, curve)
+
+    def NewReferencePlane(self, a, b, cut, view):
+        return ReferencePlane(self.doc, XYZ.BasisX, XYZ(a.X, 0, 0))
+
+    def NewAngularDimension(self, view, arc, r1, r2):
+        need(r1.kind == "plane" and r2.kind == "line", "invalid reference")
+        a = r2.owner.angle(self.doc.values())
+        need(near(arc.center, XYZ.Zero) and near(arc.b, XYZ(math.cos(a), math.sin(a)) * arc.radius)
+             and abs(arc.a.Y) < EPS, "the arc doesn't span the references")
+        return Dimension(self.doc, "angle", r2.owner, a)
+
+    def NewLinearDimension(self, view, line, refs):
+        need("lineardim" not in BROKEN or refs[1].kind == "plane", "invalid reference")
+        need(refs[0].kind == "plane" and refs[1].kind in ("inst", "plane"), "invalid reference")
+        o = refs[1].owner.loc if refs[1].kind == "inst" else refs[1].owner.o
+        return Dimension(self.doc, "length", refs[1].owner, abs(o.X))
+
+    def NewAlignment(self, view, a, b):
+        self.doc.edit()
+        need("align" not in BROKEN, "The references are not geometrically aligned")
+        if a.kind == "line" and b.kind == "inst":
+            b.owner.follow = a.owner
+        elif a.kind == "end" and b.kind == "inst":
+            b.owner.pinned = True
+        elif a.kind == "plane" and b.kind == "inst" and b.which == "CenterLeftRight":
+            need(near(b.owner.loc, a.owner.o), "not aligned")
+            b.owner.dim = a.owner
+
+    def NewFamilyInstance(self, *a):
+        if len(a) == 4 and isinstance(a[0], Ref):
+            ref, loc, direction, sym = a
+            need(sym.wpb, "the family is not work plane based")
+        else:
+            loc, sym, _, _ = a
+            ref, direction = None, XYZ.BasisX
+            need(not sym.wpb, "the family is work plane based")
+        need(sym.IsActive, "the symbol is not active")
+        return FamilyInstance(self.doc, ref, loc, direction, sym)
+
+
+class Document(object):
+    def __init__(self, app, family, title):
+        self.Application, self.family, self.els, self.open, self.PathName = app, family, {}, None, ""
+        self.Title, self.closed, self.busy = title, False, True
+        self.FamilyCreate = self.Create = Create(self)
+        self.fm = self.FamilyManager = FamilyManager(self)
+        lv = Level(self)
+        ViewPlan(self)
+        if family:
+            self.OwnerFamily = Family(self)
+            for n in (XYZ.BasisX, XYZ.BasisY):
+                ReferencePlane(self, n, XYZ.Zero)
+        self.level, self.busy = lv, False
+
+    def edit(self):
+        need(self.busy or self.open, "Modifying the document needs an open transaction")
+        need(not self.closed, "the document is closed")
+
+    def of(self, cls):
+        return [e for _, e in sorted(self.els.items()) if isinstance(e, cls)]
+
+    def GetElement(self, eid):
+        return self.els.get(eid.Value)
+
+    def Delete(self, eid):
+        self.edit()
+        del self.els[eid.Value]
+
+    def Regenerate(self):
+        self.edit()
+
+    def values(self, over=None, ftype=None):
+        t = ftype or self.fm._cur
+        v = dict(t.vals) if t else {}
+        v.update(over or {})
+        left = [p for p in self.fm.params.values() if p.formula]
+        while left:
+            ready = [p for p in left if not [q for q in p.used if q in [x.name for x in left]]]
+            for p in ready:
+                v[p.name] = eval(p.code, dict(FUNCS), {"v": v})
+                left.remove(p)
+        return v
+
+    def geometry(self, vals, path, t, bad_refs, flat=False):
+        """Solids of this family as seen from an instance: hidden sizes left out."""
+        out = []
+        for f in self.of(Form):
+            if not f.read("IS_VISIBLE_PARAM", vals, 1):
+                continue
+            faces = []
+            for i, (o, n) in enumerate(f.faces(vals)):
+                r = Ref("face", f, path=path, index=i)
+                r.good = not (bad_refs and not flat)
+                faces.append(PlanarFace(t.OfPoint(o), t.OfVector(n), r, area=f.area(i, vals)))
+            out.append(Solid(faces))
+        for i in self.of(FamilyInstance):
+            it = i.GetTransform(vals)
+            if flat:
+                out += i.sub.geometry(i.params(vals), path + (i,), t.Multiply(it), bad_refs, True)
+            else:
+                out.append(NestedGeometry(i, vals, path, it, bad_refs))
+        return out
+
+    def LoadFamily(self, target):
+        need(not target.open and not self.open, "can't load a family inside a transaction")
+        target.busy = True
+        fam = Family(target)
+        fam.own.update(self.OwnerFamily.own)
+        fam.symbols = []
+        for ft in self.fm.Types:
+            s = FamilySymbol(target)
+            s.sub, s.type, s.own["SYMBOL_NAME_PARAM"] = self, ft, ft.Name
+            s.wpb = bool(self.OwnerFamily.own.get("FAMILY_WORK_PLANE_BASED"))
+            fam.symbols.append(s.Id)
+        target.busy = False
+        return fam
+
+    def SaveAs(self, path, opts):
+        need(not self.open, "can't save inside a transaction")
+        need(opts.OverwriteExistingFile, "the file exists")
+        with open(path, "w") as f:
+            f.write("fake family")
+        self.PathName = path
+
+    def Close(self, save):
+        need(not self.open, "open transaction")
+        self.closed = True
+        return True
+
+
+class NestedGeometry(GeometryInstance):
+    def __init__(self, inst, vals, path, t, bad):
+        self.args, self.Transform = (inst, vals, path, bad), t
+
+    def GetSymbolGeometry(self):
+        inst, vals, path, bad = self.args
+        return inst.sub.geometry(inst.params(vals), path + (inst,), Transform.Identity, bad)
+
+
+class FilteredElementCollector(object):
+    def __init__(self, doc):
+        self.doc = doc
+
+    def OfClass(self, cls):
+        return self.doc.of(cls)
+
+
+# ---- transactions
+class TransactionStatus(object):
+    Committed, RolledBack = "Committed", "RolledBack"
+
+
+class FailureSeverity(object):
+    Warning, Error = "Warning", "Error"
+
+
+class FailureProcessingResult(object):
+    Continue, ProceedWithRollBack = 0, 1
+
+
+class IFailuresPreprocessor(object):
+    pass
+
+
+class Message(object):
+    def __init__(self, text, severity):
+        self.text, self.severity = text, severity
+
+    def GetDescriptionText(self):
+        return self.text
+
+    def GetSeverity(self):
+        return self.severity
+
+
+FAILURES = []           # Message objects the next commit raises
+
+
+class _Accessor(object):
+    def GetFailureMessages(self):
+        return list(FAILURES)
+
+    def DeleteWarning(self, m):
+        pass
+
+
+class _FailureOptions(object):
+    pre = None
+
+    def SetFailuresPreprocessor(self, p):
+        self.pre = p
+
+    def SetClearAfterRollback(self, v):
+        pass
+
+
+class Transaction(object):
+    def __init__(self, doc, name):
+        self.doc, self.name, self.opts, self.state = doc, name, _FailureOptions(), 0
+
+    def Start(self):
+        need(not self.doc.open, "a transaction is already open")
+        self.doc.open, self.state = self, 1
+
+    def GetFailureHandlingOptions(self):
+        return self.opts
+
+    def SetFailureHandlingOptions(self, o):
+        self.opts = o
+
+    def HasStarted(self):
+        return self.state > 0
+
+    def HasEnded(self):
+        return self.state > 1
+
+    def RollBack(self):
+        self.doc.open, self.state = None, 2
+
+    def Commit(self):
+        res = self.opts.pre.PreprocessFailures(_Accessor()) if self.opts.pre else 0
+        del FAILURES[:]
+        self.doc.open, self.state = None, 2
+        return TransactionStatus.RolledBack if res else TransactionStatus.Committed
+
+
+class Application(object):
+    VersionNumber, VersionBuild = "2024", "sim"
+
+    def __init__(self, template_folder):
+        self.FamilyTemplatePath, self.Create, self.docs = template_folder, Create(), []
+
+    def NewFamilyDocument(self, path):
+        need(os.path.isfile(path), "no template")
+        return self._add(Document(self, True, "Family"))
+
+    def NewProjectDocument(self, units):
+        return self._add(Document(self, False, "Project"))
+
+    def _add(self, d):
+        self.docs.append(d)
+        return d

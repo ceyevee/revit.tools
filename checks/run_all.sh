@@ -68,12 +68,14 @@ step "Valve picker logic [CPython]" python3 checks/sim/test_picker.py
 step "Valve window code [CPython]" python3 checks/sim/test_window.py
 step "CI Tools windows + fake Win32 focus [CPython]" python3 checks/sim/test_ui.py
 step "Connector buttons: Grooved, Weld [CPython]" python3 checks/sim/test_endconn.py
+step "P-Trap Builder: numbers and family stand-in [CPython]" python3 checks/sim/test_ptrap.py
 step "Simulated Swap Valve Test [CPython]" sim cpython "$QUICK" "$QUICK" "$FULL"
 if [ $quick = 0 ]; then
     step "Valve picker logic [IronPython]" $pycheck run checks/sim/test_picker.py
     step "Valve window code [IronPython]" $pycheck run checks/sim/test_window.py
     step "CI Tools windows + fake Win32 focus [IronPython]" $pycheck run checks/sim/test_ui.py
     step "Connector buttons: Grooved, Weld [IronPython]" $pycheck run checks/sim/test_endconn.py
+    step "P-Trap Builder: numbers and family stand-in [IronPython]" $pycheck run checks/sim/test_ptrap.py
     step "Simulated Swap Valve Test, quick x2 [IronPython]" sim ironpython "$QUICK" "$QUICK"
     step "Simulated Swap Valve Test, every case [IronPython]" sim ironpython "$FULL"
 fi
