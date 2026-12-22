@@ -236,7 +236,7 @@ IS_REFERENCE = {0: "Left", 1: "Center (Left/Right)", 2: "Right", 3: "Front", 4: 
                 14: "Weak Reference"}
 
 
-LINE_REFERENCE = {0: "Not a Reference", 1: "Strong Reference", 2: "Weak Reference"}      # a line has its own numbers
+LINE_REFERENCE = {0: "Strong Reference", 1: "Weak Reference", 2: "Not a Reference"}      # Weak = 1 in Revit 2024
 
 
 class RefParam(object):
@@ -341,7 +341,7 @@ class FamilyManager(object):
         need(p.spec != "length" or v > 0 or not [
             e for e in self.doc.els.values() for d in getattr(e, "dims", {}).values() if d[2] == p.name],
             "a labeled distance has to stay above 0")
-        need("handlejam" not in BROKEN or self.doc.closed or p.name != "Adapter Stickout" or v < 0.1 or not [
+        need("handlejam" not in BROKEN or self.doc.closed or p.name != "Escutcheon Handle" or abs(v - 0.25) < 0.01 or not [
             e for e in self.doc.of(ModelCurve) if e.dims and self._cur.Name.startswith("1-1/2")], "Constraints are not satisfied")
         self._cur.vals[p.name] = v
 
@@ -632,7 +632,7 @@ class ModelCurve(Element):
     def __init__(self, doc, curve):
         Element.__init__(self, doc)
         self.curve, self.is_ref, self.label = curve, False, None
-        self.dims, self.refkind, self.origin = {}, 2, False
+        self.dims, self.refkind, self.origin = {}, 1, False
         self.start = curve.a
 
     ref_texts = LINE_REFERENCE

@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """Numbers and pure logic for the P-Trap Builder (Dev panel). No Revit imports, so the cloud checks can test it.
 
-Lengths are inches. Frame of the finished family: the origin is on the arm centerline at the face of the trap
-adapter, +X points into the wall, +Z is up. The U hangs from the elbow at x = -(adapter to trap center) and swings
-around the vertical line through it; at swing 0 it points straight away from the wall. The deep escutcheon sits on
-the finished wall, which is Adapter Stickout behind the adapter's face.
+Lengths are inches. Frame of the finished family: the origin is on the arm centerline at the trap
+adapter's connection point, +X points into the wall, +Z is up. The U hangs from the elbow at x = -(adapter to trap center) and swings
+around the vertical line through it; at swing 0 it points straight away from the wall. The deep escutcheon's
+back sits wherever it is dragged, "back" inches behind the origin (negative: in front of it).
 
 Why the hinge is two half hinges: a labeled angle in a Revit family tends to break at 0 and 180 degrees. The U
 sits in a chain of two identical hinges, each turned to 90 + swing / 2, so over the whole -150..150 swing each
@@ -18,15 +18,17 @@ SLIP = 1.8               # F, top of the inlet nut to the bottom of the outlet n
 BEND_R = 1.55            # scaled from the sheet's drawing
 FLANGE_D = 3.0           # I, deep flange
 FLANGE_T = 1.4           # J, deep flange
-STICKOUT_MAX = 1.25      # the escutcheon can't cover more of the adapter than this
-SETBACK = 3.0            # from the escutcheon family's own origin to its back; keeps the labeled distance above 0
+BACK_MAX = 1.25          # the escutcheon's back can't go further behind the connection point than this
+SETBACK = 3.0            # from the escutcheon family's own origin to its back, and from the back's start to the plane
+                         # its handle is measured from; keeps both labeled distances above 0
 NUT_H = 0.5              # assumed
 NUT_BELOW = 0.38         # nut below its lip, the rest is above it
 ARM_ABOVE_BOTTOM = 4.55  # follows from H, F, the nut and a bend that starts at the top of the nut
 BOTTOM = -ARM_ABOVE_BOTTOM
 INLET_Z = BOTTOM + HEIGHT                    # top of the inlet nut, where the drain connector sits
 OUTLET_FOOT = INLET_Z - SLIP                 # bottom of the outlet nut
-MIN_INSERTION = 0.8125   # deepest approximate insertion of Pasco 1942 / 1943 / 1944
+MIN_STRAIGHT = 0.5625    # the fab adapter's connection point is about this far inside its face (Chris's screenshot,
+                         # 2026-12-22), so a shorter straight part puts the bend in the adapter
 HINGE_START = 60.0       # angle each hinge is drawn at
 MIN_EDGE = 0.0325        # Revit refuses curves shorter than about 1/32"
 
@@ -43,19 +45,16 @@ TYPES = [(u'1-1/4" x 7-1/2" tube', "small", 7.5),
 
 # Formulas of the finished family. Plain names only: a slash or a dash in a name is read as math.
 FORMULAS = [("Small Size", "not(Large Size)"),
-            ("Stickout Used", "if(Adapter Stickout > Max Stickout, Max Stickout, "
-                              "if(Adapter Stickout < 0 * Max Stickout, 0 * Max Stickout, Adapter Stickout))"),
-            ("Escutcheon Distance", "Escutcheon Setback - Stickout Used"),
-            ("Shortest Reach", "Bend Radius + Escutcheon Depth - Stickout Used"),
-            ("Longest Reach", "Tube Length - Min Insertion"),
+            ("Escutcheon Distance", "if(Escutcheon Handle < Least Setback, Least Setback, Escutcheon Handle)"),
+            ("Shortest Reach", "Bend Radius + Shortest Straight"),
+            ("Longest Reach", "Tube Length"),
             ("Arm Used", "if(Adapter to Trap Center > Longest Reach, Longest Reach, "
                          "if(Adapter to Trap Center < Shortest Reach, Shortest Reach, Adapter to Trap Center))"),
             ("Arm Straight", "Arm Used - Bend Radius"),
             # 1.0001: a length typed exactly at the limit must not trip the box on rounding
             ("Arm Out of Range", "or(Adapter to Trap Center > Longest Reach * 1.0001, "
                                  "Adapter to Trap Center < Shortest Reach * 0.9999)"),
-            ("Stickout Out of Range", "or(Adapter Stickout > Max Stickout * 1.0001, "
-                                      "Adapter Stickout < -0.0001 * Max Stickout)"),
+            ("Escutcheon Hits Bend", "Arm Straight < Escutcheon Depth + Escutcheon Distance - Escutcheon Setback"),
             ("Swing Used", "if(Trap Swing > Swing Limit, Swing Limit, "
                            "if(Trap Swing < -1 * Swing Limit, -1 * Swing Limit, Trap Swing))"),
             ("Swing Out of Range", "or(Trap Swing > Swing Limit * 1.0001, Trap Swing < -1.0001 * Swing Limit)"),
@@ -69,19 +68,22 @@ CARRIER_FORMULAS = [("Drain X", "Carrier Offset + Arm Used + U Centers * cos(Swi
 
 
 # What Revit shows when the mouse rests on a parameter.
-TIPS = {"Adapter to Trap Center": u"From the face of the trap adapter to the center of the arm's down leg, where the U "
-                                  u"swings. Type it (more than 0) or drag the handle. This is not the tube length: at "
-                                  u"least 13/16\" more tube stays inside the adapter.",
-        "Longest Reach": u"The most Adapter to Trap Center can be: Tube Length minus Min Insertion.",
-        "Shortest Reach": u"The least Adapter to Trap Center can be: the bend meets the escutcheon there.",
-        "Trap Swing": u"Turns the U around the arm's down leg. 0 points straight away from the wall.",
-        "Adapter Stickout": u"How far the trap adapter's face sticks out of the finished wall, 0 to 1-1/4\". Moves only "
-                            u"the escutcheon, so it sits on the wall and covers the adapter.",
+TIPS = {"Adapter to Trap Center": u"From the trap adapter's connection point to the center of the arm's down leg, where "
+                                  u"the U swings. Type it (more than 0) or drag the handle on the down leg.",
+        "Longest Reach": u"The most Adapter to Trap Center can be: the full Tube Length.",
+        "Shortest Reach": u"The least Adapter to Trap Center can be: the bend meets the trap adapter there.",
+        "Trap Swing": u"Turns the U around the arm's down leg. 0 points straight away from the wall. The inlet nut hits "
+                      u"the arm past {:.0f}\xb0 either way on the 1-1/4\" trap and {:.0f}\xb0 on the 1-1/2\". On a short "
+                      u"arm the wall or the escutcheon can be in the way sooner.".format(
+                          SIZES["small"]["limit"], SIZES["large"]["limit"]),
+        "Escutcheon Handle": u"Don't type this. Drag the handle on the escutcheon's back edge to the wall or finish "
+                             u"face. It goes no further back than 1-1/4\" behind the connection point.",
+        "Escutcheon Hits Bend": u"Checked when the escutcheon runs into the arm's bend. The escutcheon stays where you "
+                                u"put it.",
         "Arm Out of Range": u"Checked when Adapter to Trap Center is past a limit. The arm stops at the limit.",
         "Swing Out of Range": u"Checked when Trap Swing is past Swing Limit. The U stops at the limit.",
-        "Stickout Out of Range": u"Checked when Adapter Stickout is past a limit. The escutcheon stops at the limit.",
-        "Tube Length": u"Cut length of the wall tube, D on the Dearborn sheet.",
-        "Min Insertion": u"The least tube that must stay inside the trap adapter."}
+        "Swing Limit": u"How far the U can turn either way before the inlet nut hits the arm.",
+        "Tube Length": u"Cut length of the wall tube, D on the Dearborn sheet."}
 CALCULATED = u"Calculated by the family. Don't edit."
 
 
@@ -89,21 +91,20 @@ def clamp(v, low, high):
     return max(low, min(high, v))
 
 
-def arm_max(tube_length):
-    return tube_length - MIN_INSERTION
+ARM_MIN = BEND_R + MIN_STRAIGHT
 
 
-def stickout_used(stickout):
-    return clamp(stickout, 0.0, STICKOUT_MAX)
+def handle_value(back):
+    """What Escutcheon Handle reads when the escutcheon's back is dragged to this spot."""
+    return SETBACK - back
 
 
-def arm_min(stickout=0.0):
-    """Below this the bend runs into the escutcheon."""
-    return BEND_R + FLANGE_T - stickout_used(stickout)
+def back_used(back):
+    return min(back, BACK_MAX)
 
 
-def arm_used(length, tube_length, stickout=0.0):
-    return clamp(length, arm_min(stickout), arm_max(tube_length))
+def arm_used(length, tube_length):
+    return clamp(length, ARM_MIN, tube_length)
 
 
 def swing_used(swing, size):
@@ -115,15 +116,15 @@ def hinge_angle(swing, size):
     return 90.0 + swing_used(swing, size) / 2.0
 
 
-def expected(size, tube_length, length, swing, stickout=0.0):
+def expected(size, tube_length, length, swing, back=0.0):
     """Where the drain connector and the escutcheon must be, and whether the flags must be on."""
-    a = arm_used(length, tube_length, stickout)
+    a = arm_used(length, tube_length)
     s = swing_used(swing, size)
     t = math.radians(180.0 + s)
     return {"inlet": (-a + CENTERS * math.cos(t), CENTERS * math.sin(t), INLET_Z),
             "arm": a, "arm_flag": a != length, "swing_flag": s != swing,
-            "escutcheon": (stickout_used(stickout) - SETBACK, 0.0, 0.0),
-            "stickout_flag": stickout_used(stickout) != stickout}
+            "escutcheon": (back_used(back) - SETBACK, 0.0, 0.0),
+            "hit_flag": a - BEND_R < FLANGE_T - back_used(back)}
 
 
 def circle_radii(size):
@@ -189,7 +190,7 @@ def flange(size):
 # The two connectors sit on their own small rings, visible in every type and hidden inside the parts of BOTH
 # sizes. A connector on a 1-1/4 part would ride on something that is hidden in the 1-1/2 types.
 SEAT_IN = (0.775, 0.812)        # inner and outer radius of the ring in the top of the inlet nut
-SEAT_OUT = (0.77, 0.83)         # and of the one around the arm, inside the escutcheon at every stickout
+SEAT_OUT = (0.77, 0.83)         # and of the one around the arm, inside the escutcheon or behind it
 
 
 SEAT_T = 0.08                   # thickness of both
@@ -202,7 +203,7 @@ def inlet_seat():
 
 
 def outlet_seat():
-    """(radius, x) outline, flush with the adapter's face."""
+    """(radius, x) outline, at the connection point."""
     a, b = SEAT_OUT
     return [(a, 0.0), (b, 0.0), (b, -SEAT_T), (a, -SEAT_T)]
 
@@ -226,23 +227,24 @@ def swing_steps(size):
 
 def arm_steps(tube_length):
     """Test arm lengths: shortest, middle, longest, too long, too short."""
-    m = arm_max(tube_length)
-    return [arm_min(), round((arm_min() + m) / 2.0, 3), m, m + 3.0, 1.0]
+    return [ARM_MIN, round((ARM_MIN + tube_length) / 2.0, 3), tube_length, tube_length + 3.0, 1.0]
 
 
-# Test stickouts: none, middle, most, too much, negative.
-STICKOUTS = [0.0, 0.5, STICKOUT_MAX, STICKOUT_MAX + 1.0, -1.0]
+# Test spots for the escutcheon's back: at the connection point, behind it, furthest, too far, and in front of it.
+BACKS = [0.0, 0.5, BACK_MAX, BACK_MAX + 1.0, -1.0, -4.0]
 
 
 def flex_poses(size, tube_length, every_swing):
-    """[(arm, swing, stickout)] for one type, back to the start at the end. The longer tubes of a size differ only
+    """[(arm, swing, back)] for one type, back to the start at the end. The longer tubes of a size differ only
     in reach, so they get the middle and both ends of the swing."""
     lim = SIZES[size]["limit"]
     swings = swing_steps(size) if every_swing else [0.0, lim, -lim]
     poses = [(a, s, 0.0) for a in arm_steps(tube_length) for s in swings]
-    poses += [(a, 30.0, k) for k in STICKOUTS[1:] for a in (arm_min(k), 6.0, 0.5)]
+    for k in BACKS:                  # each side of the arm length where the escutcheon meets the bend
+        meet = BEND_R + FLANGE_T - back_used(k)
+        poses += [(a, 30.0, k) for a in (meet - 0.02, meet + 0.02, 6.0, 0.5)]
     return poses + [(6.0, 0.0, 0.0)]
 
 
-# Placed in a project: too long, too short with the escutcheon back on the wall, and a plain one.
-PROJECT_POSES = [(6.0, 0.0, 0.0), (99.0, 65.0, 0.5), (1.0, -999.0, 1.0)]
+# Placed in a project: too long, too short with the escutcheon in the bend, and one with the escutcheon pulled out.
+PROJECT_POSES = [(6.0, 0.0, 0.0), (99.0, 65.0, -1.0), (1.0, -999.0, 0.5)]
