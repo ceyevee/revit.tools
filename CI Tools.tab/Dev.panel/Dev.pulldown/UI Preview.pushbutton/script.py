@@ -7,6 +7,7 @@ __doc__ = ("Shows every CI Tools window with sample text (message boxes, choice,
 
 import os
 import tempfile
+import time
 from Autodesk.Revit.UI.Selection import ObjectType
 from pyrevit import revit, DB
 import ci_ui
@@ -83,6 +84,16 @@ def click_mode():
                u"(as well as Esc)? Nothing in the model was changed.", kind="info")
 
 
+def work_bar():
+    bar = me.work_bar(u"Starting a long job")
+    try:
+        for n in range(1, 6):
+            bar.step(u"Step {} of 5 (sample)".format(n), n * 20)
+            time.sleep(0.8)
+    finally:
+        bar.close()
+
+
 def check_list():
     ids = list(picked[-3:])
     if len(ids) < 2:
@@ -117,6 +128,7 @@ STEPS = [
     (u"Choice, list and text", u"Option buttons, a searchable list, a text box", questions),
     (u"Toasts", u"One that closes itself, one that stays", toasts),
     (u"Click mode", u"The bar at the top of the view; click any elements, Esc or Done ends", click_mode),
+    (u"Work bar", u"What a long job shows while Revit is busy, about 4 seconds", work_bar),
     (u"Check These list", u"Rows that select and zoom to elements in this view", check_list),
 ]
 EVERYTHING = u"Everything, in order"

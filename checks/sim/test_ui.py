@@ -459,6 +459,21 @@ check("Done sends Esc to Revit's window", W.esc_to is not None)
 bar.close()
 check("bar close", bw.closed and "bar" not in ci_ui._live)
 
+# work bar: a long job's progress, nothing to click
+W = FakeW()
+use(W)
+bar = ui.work_bar(u"Starting")
+bw = W.windows[-1]
+check("work bar is real", isinstance(bar, ci_ui.WorkBar), ui.errors)
+check("work bar has no Esc or Done", bw.FindName("bar_done").Visibility is W.win.Visibility.Collapsed
+      and bw.FindName("bar_esc").Visibility is W.win.Visibility.Collapsed)
+bar.step(u"Bending the U", 41.7)
+check("work bar text", bw.FindName("bar_prompt").Text == u"Bending the U" and bw.FindName("bar_count").Text == u"41%")
+bar.step(u"Done", 130)
+check("work bar stops at 100", bw.FindName("bar_count").Text == u"100%")
+bar.close()
+check("work bar close", bw.closed and "bar" not in ci_ui._live)
+
 # check list (modeless, rows zoom through the external event)
 zoom = {}
 
@@ -516,6 +531,9 @@ check("fallback pick", fb.pick(u"Pick", [3, 4], label=lambda x: u"n{}".format(x)
 check("fallback text", fb.ask_text(u"Name") == u"typed")
 check("fallback toast", fb.toast(u"Done", u"x") is False and ff.calls[-1] == ("toast", u"Done\nx"))
 check("fallback bar", isinstance(fb.click_bar(u"Click"), ci_ui._NoBar))
+nobar = fb.work_bar(u"Work")
+nobar.step(u"x", 5)
+check("fallback work bar", isinstance(nobar, ci_ui._NoBar))
 check("errors kept", len(fb.errors) >= 6 and u"XamlParseException" in fb.errors[0], fb.errors)
 ci_ui._forms = real_forms
 

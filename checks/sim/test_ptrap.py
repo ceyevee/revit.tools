@@ -46,8 +46,9 @@ check("bend starts at the nut", close(pt.OUTLET_FOOT + pt.NUT_H, -pt.BEND_R))
 for size, od in (("small", 1.25), ("large", 1.5)):
     check(size + " tube", pt.SIZES[size]["od"] == od)
     check(size + " trap bottom", close(pt.bend_z(size) - pt.CENTERS / 2 - od / 2, pt.BOTTOM))
-    check(size + " flange", max(r for r, x in pt.flange(size)) * 2 == 2.8
-          and close(min(x for r, x in pt.flange(size)), -0.4))
+    check(size + " deep escutcheon", max(r for r, x in pt.flange(size)) * 2 == 3.0
+          and close(min(x for r, x in pt.flange(size)), -1.4) and close(max(x for r, x in pt.flange(size)), 0))
+    check(size + " escutcheon lets the tube through", od / 2 < min(r for r, x in pt.flange(size)) < od / 2 + 0.02)
     outlines = [pt.inlet_leg(size), pt.outlet_leg(size), pt.nut_cap(size, 0), pt.nut_band(size, 0)[0], pt.flange(size)]
     for n, o in enumerate(outlines):
         short = min(math.hypot(o[i][0] - o[i - 1][0], o[i][1] - o[i - 1][1]) for i in range(len(o)))
@@ -68,17 +69,49 @@ def inside(p, o):
     return hit
 
 
-# the connector rings are buried in the nut and the flange of both sizes
+def crossed(o):
+    """True when an outline crosses itself."""
+    def side(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    n = len(o)
+    for i in range(n):
+        for j in range(i + 2, n if i else n - 1):
+            a, b, c, d = o[i], o[(i + 1) % n], o[j], o[(j + 1) % n]
+            if side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0:
+                return True
+    return False
+
+
+# the drain connector's ring is buried in the nut, the outlet's ring is out of sight in the hollow escutcheon
 for size in pt.SIZES:
-    for seat, part in ((pt.inlet_seat(), pt.nut_cap(size, pt.INLET_Z - pt.NUT_H)), (pt.outlet_seat(), pt.flange(size))):
-        mid = [sum(q[k] for q in seat) / 4.0 for k in (0, 1)]
-        check(size + " connector ring is hidden", all(
-            inside([q[k] + (mid[k] - q[k]) * 0.01 for k in (0, 1)], part) for q in seat), seat)
-    check("ring edges", min(math.hypot(s[i][0] - s[i - 1][0], s[i][1] - s[i - 1][1])
-                            for s in (pt.inlet_seat(), pt.outlet_seat()) for i in range(4)) >= pt.MIN_EDGE)
+    seat, part = pt.inlet_seat(), pt.nut_cap(size, pt.INLET_Z - pt.NUT_H)
+    mid = [sum(q[k] for q in seat) / 4.0 for k in (0, 1)]
+    check(size + " connector ring is hidden", all(
+        inside([q[k] + (mid[k] - q[k]) * 0.01 for k in (0, 1)], part) for q in seat), seat)
+    shell, r = pt.flange(size), pt.SIZES[size]["od"] / 2.0
+    check(size + " escutcheon outline", not crossed(shell))
+    # filled: the outside of the shell down to the arm. The ring must be in there and touch neither shell nor arm.
+    filled = [(q[0], 0.0 - q[1]) for q in pt.SHELL_OUT] + [(r, -pt.FLANGE_T), (r, 0.0)]
+    for k in range(6):
+        back = pt.STICKOUT_MAX * k / 5.0
+        ring = [(a, x - back) for a, x in pt.outlet_seat()]
+        edge = [(ring[i][0] + (ring[(i + 1) % 4][0] - ring[i][0]) * t / 8.0,
+                 min(ring[i][1] + (ring[(i + 1) % 4][1] - ring[i][1]) * t / 8.0, -1e-6)) for i in range(4) for t in range(8)]
+        check("{} outlet ring hidden at stickout {}".format(size, back), all(
+            inside(q, filled) and not inside(q, shell) for q in edge), ring)
+    for k in pt.STICKOUTS:          # at the shortest arm the bend starts right at the escutcheon's front
+        check(size + " bend clears the escutcheon",
+              pt.arm_used(0, 7.5, k) - pt.BEND_R >= pt.FLANGE_T - pt.stickout_used(k) - 1e-9)
+check("labeled distances stay above zero", pt.SETBACK - pt.STICKOUT_MAX > 0.5 and pt.arm_min(9) - pt.BEND_R > 0.1)
+check("wall of the shell", min(a[0] - b[0] for a, b in zip(pt.SHELL_OUT, reversed(pt.SHELL_IN))) > 0.03)
+check("ring edges", min(math.hypot(s[i][0] - s[i - 1][0], s[i][1] - s[i - 1][1])
+                        for s in (pt.inlet_seat(), pt.outlet_seat()) for i in range(4)) >= pt.MIN_EDGE)
 check("arm max", close(pt.arm_max(7.5), 6.6875) and close(pt.arm_max(8.125), 7.3125))
 e = pt.expected("small", 7.5, 6.0, 90.0)
 check("swing 90", close(e["inlet"][0], -6.0) and close(e["inlet"][1], -3.1))
+check("shortest arm", close(pt.arm_min(), 2.95) and close(pt.arm_min(1.0), 1.95) and close(pt.arm_min(9), 1.7))
+used = " ".join(f for n, f in pt.FORMULAS)
+check("tips are for real parameters", all(n in used or n in [f[0] for f in pt.FORMULAS] for n in pt.TIPS))
 check("types", [t[2] for t in pt.TYPES] == [7.5, 9.5, 10.0, 8.125, 11.125, 15.0])
 
 
@@ -95,12 +128,37 @@ def message(self, msg, body=None, kind="info", buttons=None):
     return u"Build" if buttons and u"Build" in buttons else u"OK"
 
 
+class Bar(object):
+    def step(self, text, percent):
+        bar_state[1].append((percent, text))
+
+    def close(self):
+        bar_state[0] -= 1
+
+
+def work_bar(self, text):
+    bar_state[:] = [1, []]
+    return Bar()
+
+
+bar_state = [0, []]
+ci_ui.UI.work_bar = work_bar
 ci_ui.UI.message = message
 F.Element.Name = property(lambda self: "x")
 
 
-def click(broken=(), template=True):
+all_poses = pt.flex_poses
+
+
+def few_poses(*a):
+    """Enough for runs that test the building, not the numbers. The first run and the mutations use them all."""
+    got = all_poses(*a)
+    return got[:-1:9] + got[-1:]
+
+
+def click(broken=(), template=True, full=False):
     """Runs the button with some Revit methods switched off. Returns (kind, message, report, saved)."""
+    pt.flex_poses = all_poses if full else few_poses
     home = tempfile.mkdtemp()
     old = os.path.expanduser
     try:
@@ -115,6 +173,7 @@ def click(broken=(), template=True):
         pyrevit.DB = F
         pyrevit.HOST_APP = type("Host", (), {"app": app, "uiapp": None})
         del shown[:]
+        bar_state[:] = [0, []]
         runpy.run_path(SCRIPT, run_name="__main__")
         out = os.path.join(home, "Documents", "CI Tools Snapshots", "P-Trap")
         report = u""
@@ -122,14 +181,15 @@ def click(broken=(), template=True):
             if f.endswith(".txt"):
                 report = io.open(os.path.join(out, f), encoding="utf-8").read()
         check("documents closed", all(d.closed for d in app.docs), broken)
+        check("bar closed", bar_state[0] == 0, bar_state)
         return shown[-1][0], shown[-1][1], report, os.path.exists(os.path.join(out, u"Chrome P-Trap.rfa"))
     finally:
         os.path.expanduser = old
         shutil.rmtree(home, ignore_errors=True)
 
 
-def expect_ok(name, broken, text):
-    kind, msg, report, saved = click(broken)
+def expect_ok(name, broken, text, full=False):
+    kind, msg, report, saved = click(broken, full=full)
     check(name, kind == "ok" and saved and text in report and "FAIL" not in report, u"{} {}\n{}".format(kind, msg, report))
     return report
 
@@ -151,12 +211,15 @@ def finish():
     sys.exit(1 if fails else 0)
 
 
-report = expect_ok("everything works", (), u"hosted on the line, plane 1")
+report = expect_ok("everything works", (), u"hosted on the line, plane 1", full=True)
 if "--show" in sys.argv:
     print(report)
+check("all extras work", u"7 of 7 extras work" in report and u"MISSING" not in report, report)
+steps = [p for p, t in bar_state[1]]
+check("progress only goes up", len(steps) > 30 and steps == sorted(steps) and steps[-1] < 100, steps)
 expect_ok("no face references", ("faces",), u"built reference (up)")
 expect_ok("only alignment", ("faces", "built", "drift"), u"aligned to the line, end pinned")
-expect_ok("no dimension to the elbow", ("lineardim",), u"plane, elbow aligned to it")
+expect_ok("no dimension to the elbow", ("lineardim",), u"plane, part aligned to it")
 expect_ok("no symbol face references", ("symbolfaces",), u"Drain connector placed")
 expect_ok("radius only connectors", ("diameter",), u"Drain connector placed")
 expect_ok("face refuses the part, sketch plane takes it", ("facehost",), u"sketch plane on the line, plane 1")
@@ -168,9 +231,46 @@ expect_ok("no sketch plane on the level", ("levelsketch",), u"line drawn on a lo
 expect_ok("face without edge", ("edges",), u"no edge: placed")
 expect_ok("nested faces take no connector", ("deep",), u"Drain connector placed: on its own carrier")
 expect_ok("nested faces have no reference", ("norefs",), u"on its own carrier")
-expect_ok("dimension accepted but the elbow stays put", ("stuckdim",), u"plane, elbow aligned to it")
+expect_ok("dimension accepted but the elbow stays put", ("stuckdim",), u"plane, part aligned to it")
 expect_stop("project test can't run", ("projects",), u"Project test ran to the end")
 expect_ok("only an angle on the part", ("faces", "built", "align"), u"angle on the part itself")
+
+# the drag handle is an extra: without it the family is still good, and the last message says what is missing
+def expect_missing(name, broken, what, count):
+    text = expect_ok(name, broken, u"MISSING " + what)
+    check(name + " count", u"{} of ".format(count) in text and u"extras work" in text, text)
+    check(name + " is said at the end", u"Still missing" in shown[-1][2] and what.split(":")[0] in shown[-1][2], shown[-1])
+
+
+expect_missing("no handle in 3D", ("linehandle",), u"Handle for 3D", 4)
+END = u"Adapter end set to Not a Reference"
+expect_missing("handle setting can't be changed", ("isref",), END, 6)
+expect_missing("adapter end keeps its handle", ("originref",), END, 6)
+expect_missing("project doesn't see the handles", ("unseen",), u"Generic Model: the project sees the handle", 3)
+expect_missing("3D handle doesn't move", ("stuckhandle",), u"Handle for 3D", 4)
+expect_missing("settings can't be read", ("blanktext",), END, 6)
+expect_missing("handles break the flex test", ("handlejam",), u"Drag handles: the flex test failed with them", 3)
+expect_ok("a line without the setting keeps its handle", ("nolineref",), u"reference setting not confirmed")
+
+# Revit refuses a move after the adapter end was changed: everything goes back and the family is still good
+real_edit, state = F.FamilyManager.Set, {"left": 0}
+
+
+def refuse(self, p, v):
+    walls = [q for q in self.doc.of(F.ReferencePlane) if q.origin and q.refkind == 12]
+    F.need(not walls or not state["left"], "Constraints are not satisfied")
+    real_edit(self, p, v)
+
+
+F.FamilyManager.Set, state["left"] = refuse, 1
+docs = []
+real_close = F.Document.Close
+F.Document.Close = lambda self, save: (docs.append([q.refkind for q in self.of(F.ReferencePlane)]
+                                                  if "Trap Swing" in self.fm.params else None), real_close(self, save))[1]
+expect_missing("adapter end is put back", (), END, 6)
+F.FamilyManager.Set, F.Document.Close = real_edit, real_close
+check("adapter end is a center plane again", [d for d in docs if d] == [[1, 4, 14]], docs)
+expect_ok("no tips", ("tips",), u"no tip on")
 
 # whatever is missing, the run goes on to the end, reports everything and hands over nothing
 AFTER = u"Project test: Saved as Plumbing Fixture"
@@ -218,7 +318,7 @@ def mutated(name, attr, value):
     keep = getattr(pt, attr)
     setattr(pt, attr, value)
     try:
-        kind, msg, report, saved = click()
+        kind, msg, report, saved = click(full=True)
         check("mutation caught: " + name, kind == "warn" and not saved and ("FAIL" in report or "STOPPED" in report), msg)
     finally:
         setattr(pt, attr, keep)
@@ -228,12 +328,19 @@ def formulas(name, text):
     return [(n, text if n == name else f) for n, f in pt.FORMULAS]
 
 
+pt_flange = pt.flange
 mutated("connector on the small nut only", "SEAT_IN", (0.64, 0.82))
-mutated("no arm limit", "FORMULAS", formulas("Arm Used", "Arm Length"))
+mutated("no arm limit", "FORMULAS", formulas("Arm Used", "Adapter to Trap Center"))
+mutated("escutcheon doesn't move", "FORMULAS", formulas("Escutcheon Distance", "Escutcheon Setback"))
+mutated("escutcheon moves the wrong way", "FORMULAS", formulas("Escutcheon Distance", "Escutcheon Setback + Stickout Used"))
+mutated("escutcheon modeled back to front", "flange", lambda size: [(r, -pt.FLANGE_T - x) for r, x in reversed(pt_flange(size))])
+mutated("no stickout limit", "FORMULAS", formulas("Stickout Used", "Adapter Stickout"))
+mutated("shortest reach ignores the stickout", "FORMULAS", formulas("Shortest Reach", "Bend Radius + Escutcheon Depth"))
+mutated("stickout flag never on", "FORMULAS", formulas("Stickout Out of Range", "Adapter Stickout > Max Stickout * 100"))
 mutated("no swing limit", "FORMULAS", formulas("Swing Used", "Trap Swing"))
 mutated("full angle on each hinge", "FORMULAS", formulas("Hinge Angle", "Square Angle + Swing Used"))
-mutated("flag never on", "FORMULAS", formulas("Arm Out of Range", "Arm Length > Arm Max * 100"))
-mutated("formula typo", "FORMULAS", formulas("Arm Max", "Tube Lenght - Min Insertion"))
+mutated("flag never on", "FORMULAS", formulas("Arm Out of Range", "Adapter to Trap Center > Longest Reach * 100"))
+mutated("formula typo", "FORMULAS", formulas("Longest Reach", "Tube Lenght - Min Insertion"))
 
 F.FAILURES.append(F.Message(u"Elements are slightly off axis", F.FailureSeverity.Warning))
 kind, msg, report, saved = click()

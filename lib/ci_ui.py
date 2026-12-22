@@ -303,8 +303,8 @@ BAR_XAML = u"""
         <TextBlock x:Name="bar_count" Foreground="White" FontWeight="Bold"/>
       </Border>
       <TextBlock x:Name="bar_last" Foreground="#6B7585" VerticalAlignment="Center" Margin="0,0,12,0"/>
-      <Border BorderBrush="#CFD4DB" BorderThickness="1" CornerRadius="5" Padding="6,0" Margin="0,0,10,0"
-              VerticalAlignment="Center">
+      <Border x:Name="bar_esc" BorderBrush="#CFD4DB" BorderThickness="1" CornerRadius="5" Padding="6,0"
+              Margin="0,0,10,0" VerticalAlignment="Center">
         <TextBlock Text="Esc" FontSize="11" FontWeight="SemiBold" Foreground="#555555"/>
       </Border>
       <Button x:Name="bar_done" Cursor="Hand" Focusable="False">
@@ -771,6 +771,15 @@ class UI(object):
             self._fail("click bar", ex)
             return _NoBar()
 
+    def work_bar(self, text):
+        """The same bar for a long job that keeps Revit busy: bar.step(text, percent) says what runs now,
+        bar.close() in a finally. Always returns a bar (one that does nothing if ours can't open)."""
+        try:
+            return WorkBar(self, text)
+        except Exception as ex:
+            self._fail("work bar", ex)
+            return _NoBar()
+
     def check_list(self, msg, rows, sub=None, report=None):
         """A window that stays open and doesn't block Revit, one row per thing to check; clicking a row
         selects those parts and zooms to them. rows: dicts with kind ('err'/'warn'), badge, title,
@@ -895,6 +904,9 @@ class _NoBar(object):
     def update(self, count=0, last=None, prompt=None):
         pass
 
+    def step(self, text, percent):
+        pass
+
     def close(self):
         pass
 
@@ -969,6 +981,28 @@ class ClickBar(object):
         _close(self.w)
         if _live.get("bar") is self.w:
             _live.pop("bar", None)
+
+
+class WorkBar(ClickBar):
+    """The bar without Esc and Done: what a long job is doing, and how far along it is."""
+    def __init__(self, ui, text):
+        ClickBar.__init__(self, ui, text)
+        gone = _wpf().win.Visibility.Collapsed
+        self.c("bar_esc").Visibility = gone
+        self.c("bar_done").Visibility = gone
+        self.step(text, 0)
+
+    def step(self, text, percent):
+        try:
+            W = _wpf()
+            self.c("bar_prompt").Text = text
+            self.c("bar_count").Text = u"{}%".format(int(max(0, min(100, percent))))
+            self.c("bar_count_box").Visibility = W.win.Visibility.Visible
+            # the script keeps Revit's thread busy, so ask for the repaint now
+            self.w.Dispatcher.Invoke(W.System.Action(lambda: None), W.threading.DispatcherPriority.Render)
+        except Exception as ex:
+            if not [e for e in self.ui.errors if e.startswith(u"work bar")]:       # once, not at every step
+                self.ui._fail("work bar", ex)
 
 
 def _zoom_event():
