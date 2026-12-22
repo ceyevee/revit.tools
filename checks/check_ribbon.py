@@ -4,11 +4,15 @@
 - A bundle.yaml `layout:` list hides every child it doesn't name (pyRevit only builds listed items),
   so every tab/panel/pulldown with a layout must list all of its children.
 - Every button and pulldown needs a bundle.yaml with a title and a 96x96 icon.png.
+- Every button's tooltip starts with "Build <number>.", so Chris can hover to see that an update arrived. It must
+  match BUILD (or TEST_BUILD) in script.py when there is one, and change whenever script.py changes since main.
 
 Usage: python3 checks/check_ribbon.py [extension root]
 """
 import os
+import re
 import struct
+import subprocess
 import sys
 
 CONTAINERS = (".tab", ".panel", ".pulldown", ".splitbutton", ".splitpushbutton", ".stack")
@@ -47,6 +51,41 @@ def read_yaml_value(path, key):
     return None
 
 
+def git(root, *args):
+    try:
+        return subprocess.check_output(("git", "-C", root) + args, stderr=subprocess.DEVNULL).decode("utf-8")
+    except Exception:
+        return None
+
+
+def tooltip_build(text):
+    """The number in a bundle.yaml whose tooltip starts with 'Build <number>.', else None."""
+    m = re.search(r"^tooltip:\s*(?:[>|][+-]?\s*)?Build (\d+(?:\.\d+)*)\.\s", text or "", re.M)
+    return m.group(1) if m else None
+
+
+def build_errors(root, rel, bundle, base):
+    """base: the commit this branch left main at, or None when there is nothing to compare with."""
+    with open(bundle, encoding="utf-8") as f:
+        shown = tooltip_build(f.read())
+    if shown is None:
+        return ["{}: the tooltip must start with 'Build <number>.'".format(rel)]
+    script = os.path.join(os.path.dirname(bundle), "script.py")
+    if not os.path.isfile(script):
+        return []
+    with open(script, encoding="utf-8") as f:
+        code = f.read()
+    m = re.search(r"^(?:TEST_)?BUILD = [\"'](?:build |test )?(\d+(?:\.\d+)*)", code, re.M)
+    if m and m.group(1) != shown:
+        return ["{}: the tooltip says build {}, script.py says {}".format(rel, shown, m.group(1))]
+    path = rel.replace(os.sep, "/")
+    old = git(root, "show", "{}:{}/script.py".format(base, path)) if base else None
+    was = tooltip_build(git(root, "show", "{}:{}/bundle.yaml".format(base, path))) if old is not None else None
+    if was == shown and old.replace("\r\n", "\n") != code:
+        return ["{}: script.py changed but the build is still {}".format(rel, shown)]
+    return []
+
+
 def png_size(path):
     with open(path, "rb") as f:
         head = f.read(24)
@@ -57,6 +96,7 @@ def png_size(path):
 
 def check(root):
     errors = []
+    base = (git(root, "merge-base", "origin/main", "HEAD") or "").strip() or None
     tabs = [d for d in os.listdir(root) if ext_of(d) == ".tab"]
     if not tabs:
         errors.append("no .tab folder in " + root)
@@ -82,6 +122,8 @@ def check(root):
             if kind in BUTTONS:
                 if not os.path.isfile(bundle) or not read_yaml_value(bundle, "title"):
                     errors.append("{}: needs bundle.yaml with a title".format(rel))
+                elif kind == ".pushbutton":
+                    errors += build_errors(root, rel, bundle, base)
                 icon = os.path.join(dirpath, "icon.png")
                 size = png_size(icon) if os.path.isfile(icon) else None
                 if size != (96, 96):

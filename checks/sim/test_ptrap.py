@@ -93,23 +93,26 @@ for size in pt.SIZES:
     # filled: the outside of the shell down to the arm. The ring must be in there and touch neither shell nor arm.
     filled = [(q[0], 0.0 - q[1]) for q in pt.SHELL_OUT] + [(r, -pt.FLANGE_T), (r, 0.0)]
     for k in range(6):
-        back = pt.STICKOUT_MAX * k / 5.0
+        back = pt.BACK_MAX * k / 5.0
         ring = [(a, x - back) for a, x in pt.outlet_seat()]
         edge = [(ring[i][0] + (ring[(i + 1) % 4][0] - ring[i][0]) * t / 8.0,
                  min(ring[i][1] + (ring[(i + 1) % 4][1] - ring[i][1]) * t / 8.0, -1e-6)) for i in range(4) for t in range(8)]
-        check("{} outlet ring hidden at stickout {}".format(size, back), all(
+        check("{} outlet ring hidden with the back at {}".format(size, back), all(
             inside(q, filled) and not inside(q, shell) for q in edge), ring)
-    for k in pt.STICKOUTS:          # at the shortest arm the bend starts right at the escutcheon's front
-        check(size + " bend clears the escutcheon",
-              pt.arm_used(0, 7.5, k) - pt.BEND_R >= pt.FLANGE_T - pt.stickout_used(k) - 1e-9)
-check("labeled distances stay above zero", pt.SETBACK - pt.STICKOUT_MAX > 0.5 and pt.arm_min(9) - pt.BEND_R > 0.1)
+check("labeled distances stay above zero", pt.SETBACK - pt.BACK_MAX > 0.5 and pt.handle_value(max(pt.BACKS)) > 0.5)
+check("escutcheon meets the bend", [pt.expected("small", 7.5, a, 0, k)["hit_flag"] for a, k in (
+    (2.94, 0), (2.96, 0), (1.0, 0), (1.0, 1.25), (6.0, -3.0), (6.0, -3.1), (3.4, -0.5))] == [
+        True, False, True, False, False, True, True])
+check("the escutcheon never moves the arm", len(set(pt.expected("small", 7.5, 2.5, 0, k)["arm"] for k in pt.BACKS)) == 1)
+lims = pt.TIPS["Trap Swing"]
+check("swing tip gives both limits", u"150\xb0 either way on the 1-1/4" in lims and u"145\xb0 on the 1-1/2" in lims, lims)
 check("wall of the shell", min(a[0] - b[0] for a, b in zip(pt.SHELL_OUT, reversed(pt.SHELL_IN))) > 0.03)
 check("ring edges", min(math.hypot(s[i][0] - s[i - 1][0], s[i][1] - s[i - 1][1])
                         for s in (pt.inlet_seat(), pt.outlet_seat()) for i in range(4)) >= pt.MIN_EDGE)
-check("arm max", close(pt.arm_max(7.5), 6.6875) and close(pt.arm_max(8.125), 7.3125))
+check("longest arm is the whole tube", pt.arm_used(99, 7.5) == 7.5 and pt.arm_used(99, 8.125) == 8.125)
 e = pt.expected("small", 7.5, 6.0, 90.0)
 check("swing 90", close(e["inlet"][0], -6.0) and close(e["inlet"][1], -3.1))
-check("shortest arm", close(pt.arm_min(), 2.95) and close(pt.arm_min(1.0), 1.95) and close(pt.arm_min(9), 1.7))
+check("shortest arm", close(pt.arm_used(0, 7.5), 2.1125))
 used = " ".join(f for n, f in pt.FORMULAS)
 check("tips are for real parameters", all(n in used or n in [f[0] for f in pt.FORMULAS] for n in pt.TIPS))
 check("types", [t[2] for t in pt.TYPES] == [7.5, 9.5, 10.0, 8.125, 11.125, 15.0])
@@ -214,7 +217,7 @@ def finish():
 report = expect_ok("everything works", (), u"hosted on the line, plane 1", full=True)
 if "--show" in sys.argv:
     print(report)
-check("all extras work", u"7 of 7 extras work" in report and u"MISSING" not in report, report)
+check("all extras work", u"5 of 5 extras work" in report and u"MISSING" not in report, report)
 steps = [p for p, t in bar_state[1]]
 check("progress only goes up", len(steps) > 30 and steps == sorted(steps) and steps[-1] < 100, steps)
 expect_ok("no face references", ("faces",), u"built reference (up)")
@@ -242,13 +245,13 @@ def expect_missing(name, broken, what, count):
     check(name + " is said at the end", u"Still missing" in shown[-1][2] and what.split(":")[0] in shown[-1][2], shown[-1])
 
 
-expect_missing("no handle in 3D", ("linehandle",), u"Handle for 3D", 4)
+expect_missing("no handles", ("linehandle",), u"Trap handle", 0)
 END = u"Adapter end set to Not a Reference"
-expect_missing("handle setting can't be changed", ("isref",), END, 6)
-expect_missing("adapter end keeps its handle", ("originref",), END, 6)
-expect_missing("project doesn't see the handles", ("unseen",), u"Generic Model: the project sees the handle", 3)
-expect_missing("3D handle doesn't move", ("stuckhandle",), u"Handle for 3D", 4)
-expect_missing("settings can't be read", ("blanktext",), END, 6)
+expect_missing("plane settings can't be changed", ("isref",), u"Escutcheon handle", 3)
+expect_missing("adapter end keeps its handle", ("originref",), END, 4)
+expect_missing("project doesn't see the handles", ("unseen",), u"Generic Model: the project sees both handles", 3)
+expect_missing("handles don't move", ("stuckhandle",), u"Trap handle", 0)
+expect_missing("settings can't be read", ("blanktext",), END, 4)
 expect_missing("handles break the flex test", ("handlejam",), u"Drag handles: the flex test failed with them", 3)
 expect_ok("a line without the setting keeps its handle", ("nolineref",), u"reference setting not confirmed")
 
@@ -267,9 +270,9 @@ docs = []
 real_close = F.Document.Close
 F.Document.Close = lambda self, save: (docs.append([q.refkind for q in self.of(F.ReferencePlane)]
                                                   if "Trap Swing" in self.fm.params else None), real_close(self, save))[1]
-expect_missing("adapter end is put back", (), END, 6)
+expect_missing("adapter end is put back", (), END, 4)
 F.FamilyManager.Set, F.Document.Close = real_edit, real_close
-check("adapter end is a center plane again", [d for d in docs if d] == [[1, 4, 14]], docs)
+check("adapter end is a center plane again", [d for d in docs if d] == [[1, 4, 12]], docs)
 expect_ok("no tips", ("tips",), u"no tip on")
 
 # whatever is missing, the run goes on to the end, reports everything and hands over nothing
@@ -332,15 +335,19 @@ pt_flange = pt.flange
 mutated("connector on the small nut only", "SEAT_IN", (0.64, 0.82))
 mutated("no arm limit", "FORMULAS", formulas("Arm Used", "Adapter to Trap Center"))
 mutated("escutcheon doesn't move", "FORMULAS", formulas("Escutcheon Distance", "Escutcheon Setback"))
-mutated("escutcheon moves the wrong way", "FORMULAS", formulas("Escutcheon Distance", "Escutcheon Setback + Stickout Used"))
+mutated("escutcheon moves the wrong way", "FORMULAS", formulas(
+    "Escutcheon Distance", "Escutcheon Setback + Escutcheon Setback - Escutcheon Handle"))
 mutated("escutcheon modeled back to front", "flange", lambda size: [(r, -pt.FLANGE_T - x) for r, x in reversed(pt_flange(size))])
-mutated("no stickout limit", "FORMULAS", formulas("Stickout Used", "Adapter Stickout"))
-mutated("shortest reach ignores the stickout", "FORMULAS", formulas("Shortest Reach", "Bend Radius + Escutcheon Depth"))
-mutated("stickout flag never on", "FORMULAS", formulas("Stickout Out of Range", "Adapter Stickout > Max Stickout * 100"))
+mutated("escutcheon not limited", "FORMULAS", formulas("Escutcheon Distance", "Escutcheon Handle"))
+mutated("escutcheon blocks the short arm", "FORMULAS", formulas("Shortest Reach", "Bend Radius + Escutcheon Depth"))
+mutated("longest reach stops early", "FORMULAS", formulas("Longest Reach", "Tube Length - Shortest Straight"))
+mutated("escutcheon box never on", "FORMULAS", formulas("Escutcheon Hits Bend", "Arm Straight < 0 * Bend Radius"))
+mutated("escutcheon box comes on late", "FORMULAS", formulas(
+    "Escutcheon Hits Bend", "Arm Straight < Escutcheon Depth * 0.98 + Escutcheon Distance - Escutcheon Setback"))
 mutated("no swing limit", "FORMULAS", formulas("Swing Used", "Trap Swing"))
 mutated("full angle on each hinge", "FORMULAS", formulas("Hinge Angle", "Square Angle + Swing Used"))
 mutated("flag never on", "FORMULAS", formulas("Arm Out of Range", "Adapter to Trap Center > Longest Reach * 100"))
-mutated("formula typo", "FORMULAS", formulas("Longest Reach", "Tube Lenght - Min Insertion"))
+mutated("formula typo", "FORMULAS", formulas("Longest Reach", "Tube Lenght"))
 
 F.FAILURES.append(F.Message(u"Elements are slightly off axis", F.FailureSeverity.Warning))
 kind, msg, report, saved = click()

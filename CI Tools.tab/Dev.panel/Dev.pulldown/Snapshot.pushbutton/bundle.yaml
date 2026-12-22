@@ -1,2 +1,2 @@
 title: Snapshot
-tooltip: Saves the selected parts and their neighbors (ids, lengths, connector positions and connections) to a text file. Run before and after a manual change to compare.
+tooltip: Build 1.0. Saves the selected parts and their neighbors (ids, lengths, connector positions and connections) to a text file. Run before and after a manual change to compare.

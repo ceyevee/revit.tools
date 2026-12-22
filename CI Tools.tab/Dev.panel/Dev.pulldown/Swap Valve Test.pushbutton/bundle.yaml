@@ -1,6 +1,6 @@
 title: Swap Valve Test
 tooltip: >-
-  Tests the Swap Valve button. Builds short runs in the common services and swaps them: same ends, different ends,
+  Build 10.1. Tests the Swap Valve button. Builds short runs in the common services and swaps them: same ends, different ends,
   another service of the same system, next to a reducer, a valve with a plug or cap on a tee branch, a turned valve
   (rotation must carry over), and a batch of valves in one click (one of another system must be skipped), and the keep-swapping clicks after one valve. Checks
   the result, tags included, and saves a pass/fail report to Documents\CI Tools Snapshots. Every case is undone,
