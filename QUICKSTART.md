@@ -28,9 +28,11 @@ Edit loop = `--quick`. Hand over only on a full pass. The output ends with REVIT
 | `lib/ci_ui.py` | EVERY window: `ui = ci_ui.UI(title, build=..., dev=...)` then `message / stop / choice / pick / ask_text / toast / click_bar / check_list`. Loads WPF lazily. |
 | `lib/ci_endconn.py` | Connector panel logic: `run(button, "Group: Name", undo_name)` sets each selected pipe's free end. Grooved and Weld are 1-line buttons that call it; a new connector type = copy a button folder, new title, icon and name. |
 | `lib/ci_ui_text.py` | Pure logic for ci_ui (colors, wording, search `filter_items`, placement). |
+| `lib/ci_ptrap.py` | P-Trap Builder numbers: spec-sheet dimensions, sizes, family formulas, expected positions. Pure Python. |
 | `lib/ci_valvepicker.py` | Swap Valve's valve list (catalog, recent, same-system filter, search name+palette only). Pure Python. |
 | `CI Tools.tab/Piping.panel/Swap Valve.pushbutton/script.py` | The big tool (~1.7k lines). Test hooks: `__ci_test__`. History: `docs/swap-valve.md`. |
 | `CI Tools.tab/Dev.panel/Dev.pulldown/Swap Valve Test.pushbutton/` | In-Revit self-test: builds runs, drives Swap Valve (via `__ci_test__` hooks), checks, rolls back, writes a report. Click = quick (~10 cases), Shift+click = every case. Saves part picks to `Documents\CI Tools Snapshots\SwapValveTest plan.json`. |
+| `CI Tools.tab/Dev.panel/Dev.pulldown/P-Trap Builder.pushbutton/` | Builds the rotating chrome P-trap .rfa in new documents, flexes it, saves the family and a report to `Documents\CI Tools Snapshots\P-Trap`. Tries several hinge methods, keeps the first that turns. |
 | `.claude/skills/` | The only copy of the three guides: `ci-tools-build`, `ci-tools-sim-testing`, `revit-fab-api`. Claude loads them; other assistants open them. |
 | `archive/` | Retired buttons + table of reusable functions. Never delete a tool, move it here. |
 | `assets/icons/` | `icon-source.html` (SVGs) + `render_icons.js <out>` -> 96x96 PNGs. Gray #3a3f45 + blue #1f74c8; Dev orange #e07b24. |
@@ -42,6 +44,7 @@ Edit loop = `--quick`. Hand over only on a full pass. The output ends with REVIT
 | `checks/sim/run.py` | Runs a button (Swap Valve Test) on fabsim; `--shift` = every case, `--expect N`. Counts now: quick 18, full 76. |
 | `checks/sim/test_ui.py` / `test_window.py` / `test_picker.py` | Stand-in WPF controls drive ci_ui / Swap Valve's PickerWindow / picker logic. |
 | `checks/sim/test_endconn.py` | Clicks Grooved and Weld on simulated pipe runs (changed end, skips, selection, undo). |
+| `checks/sim/famsim.py` / `test_ptrap.py` | Family-editor stand-in (types, formulas, nesting, hinges, connectors; `BROKEN` switches Revit methods off) / runs the P-Trap Builder on it. |
 | `checks/sim/fake_win32.py` | Fake desktop: keys go to the FOREGROUND window. Use it for any keyboard/focus code. |
 | `checks/PyCheck/` | C# helper: IronPython 2.7.12 `syntax` / `run`, Revit API `api-dump`. |
 | `docs/restore-points.md` | Restore-point branches, retired ones' commits, rollback commands. |

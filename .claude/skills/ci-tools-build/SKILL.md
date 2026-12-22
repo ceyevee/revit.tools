@@ -37,6 +37,7 @@ CI Tools is Chris's pyRevit extension for MEP Fabrication piping and plumbing. R
 - A script that shows a toast, the bar or a check list sets `__persistentengine__ = True`.
 - Every ci_ui call falls back to the plain pyRevit window if ours fails (reasons in ui.errors), so a window can't break a tool.
 - Ribbon: flat gray icon + one blue accent (Dev: orange), 96x96, short names; add every new button to its container's bundle.yaml layout. A NEW button inside a pulldown shows only after Chris fully restarts Revit: tell him.
+- Dev tools that build a family (P-Trap Builder) ask Build / Cancel first, work only in new documents, and end with one message offering Open Report.
 - Same PR rule: a PR that adds or changes a window or ribbon item updates lib/ci_ui, Dev > UI Preview (for a new kind of window) and this section, and its description has a "UI" line saying what changed. Ask Chris before changing the look itself; show a mockup first.
 
 ## 3. Test before Chris sees it (see the ci-tools-sim-testing skill)
