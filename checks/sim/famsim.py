@@ -14,7 +14,7 @@ import re
 FAULT = {"n": 0, "at": None}      # makes the at-th change to any document throw
 BROKEN = set()          # any of: faces, built, align, lineardim, symbolfaces, connectors, diameter, drift, facehost, partangle,
                         # linesketch, flip, angular, levelhost, levelsketch, point, deep, edges, nosolid, viewonly, downonly,
-                        # norefs, stuckdim, projects
+                        # norefs, stuckdim, projects, isref, oddrefs, linehandle, stuckhandle, tips, unseen, originref, nolineref, blanktext, handlejam
 MIN_CURVE = 0.00256
 EPS = 1e-6
 
@@ -87,6 +87,11 @@ class Curve(object):
 
     def GetEndPointReference(self, i):
         return Ref("end", self.owner, index=i)
+
+    def GetEndPoint(self, i):
+        w = self.owner
+        d = (self.a, self.b)[i] - w.start
+        return moved(w.start, w.dims if "stuckhandle" not in BROKEN else {}, w.doc.values()) + d
 
 
 class Line(Curve):
@@ -183,7 +188,8 @@ class BuiltInParameter(object):
 
 
 names(BuiltInParameter, "FAMILY_WORK_PLANE_BASED FAMILY_ALWAYS_VERTICAL IS_VISIBLE_PARAM MATERIAL_ID_PARAM "
-      "EXTRUSION_END_PARAM CONNECTOR_DIAMETER CONNECTOR_RADIUS SYMBOL_NAME_PARAM")
+      "EXTRUSION_END_PARAM CONNECTOR_DIAMETER CONNECTOR_RADIUS SYMBOL_NAME_PARAM ELEM_REFERENCE_NAME "
+      "ELEM_IS_REFERENCE")
 
 
 class BuiltInCategory(object):
@@ -225,9 +231,46 @@ class EParam(object):
         return self.el.own[self.key]
 
 
+IS_REFERENCE = {0: "Left", 1: "Center (Left/Right)", 2: "Right", 3: "Front", 4: "Center (Front/Back)", 5: "Back",
+                6: "Bottom", 7: "Center (Elevation)", 8: "Top", 12: "Not a Reference", 13: "Strong Reference",
+                14: "Weak Reference"}
+
+
+LINE_REFERENCE = {0: "Not a Reference", 1: "Strong Reference", 2: "Weak Reference"}      # a line has its own numbers
+
+
+class RefParam(object):
+    """The Is Reference setting of a plane or reference line."""
+    def __init__(self, el):
+        self.el, self.texts = el, el.ref_texts
+
+    def AsInteger(self):
+        return self.el.refkind
+
+    def AsValueString(self):
+        return None if "blanktext" in BROKEN else self.texts[self.el.refkind]
+
+    def Set(self, n):
+        self.el.doc.edit()
+        need(n in self.texts, "The value is out of range")
+        need(n > 8 or self.texts is LINE_REFERENCE or not [
+            p for p in self.el.doc.of(ReferencePlane) if p is not self.el and p.refkind == n], "only one plane can have this name")
+        need("isref" not in BROKEN or n == self.el.refkind, "The parameter is read-only")
+        need("originref" not in BROKEN or not self.el.origin, "The parameter is read-only")
+        self.el.refkind = n
+
+
 class FamilyParameter(object):
     def __init__(self, name, spec, inst):
-        self.name, self.spec, self.inst, self.formula = name, spec, inst, None
+        self.name, self.spec, self.inst, self.formula, self.tip = name, spec, inst, None, None
+
+    @property
+    def Definition(self):
+        return type("Definition", (), {"Name": self.name})
+
+    @property
+    def IsDeterminedByFormula(self):
+        return self.formula is not None
 
 
 class FamilyType(object):
@@ -240,7 +283,7 @@ class FamilyType(object):
 
 class FamilyManager(object):
     def __init__(self, doc):
-        self.doc, self.params, self.Types, self._cur = doc, {}, [], None
+        self.doc, self.params, self.Types, self._cur, self.order = doc, {}, [], None, None
 
     @property
     def CurrentType(self):
@@ -251,6 +294,15 @@ class FamilyManager(object):
         self.doc.edit()
         # instance values stay with each type in Revit; keep the simple rule: every type has its own values
         self._cur = t
+
+    @property
+    def Parameters(self):
+        return list(self.params.values())
+
+    def SetDescription(self, p, text):
+        self.doc.edit()
+        need("tips" not in BROKEN, "The description cannot be set")
+        p.tip = text
 
     def NewType(self, name):
         self.doc.edit()
@@ -272,6 +324,7 @@ class FamilyManager(object):
         need(isinstance(group, Named) and not isinstance(spec, Named), "group and spec are swapped")
         need(name not in self.params, "parameter name in use")
         p = self.params[name] = FamilyParameter(name, spec, inst)
+        self.order = None
         for t in self.Types:
             t.vals[name] = 0.0 if spec in ("length", "angle") else 0
         return p
@@ -285,6 +338,11 @@ class FamilyManager(object):
         need(p.formula is None, "the parameter is determined by a formula")
         want = {"length": float, "angle": float, "yesno": int, "material": ElementId}[p.spec]
         need(type(v) is want, "{} needs {}, got {}".format(p.name, want, type(v)))
+        need(p.spec != "length" or v > 0 or not [
+            e for e in self.doc.els.values() for d in getattr(e, "dims", {}).values() if d[2] == p.name],
+            "a labeled distance has to stay above 0")
+        need("handlejam" not in BROKEN or self.doc.closed or p.name != "Adapter Stickout" or v < 0.1 or not [
+            e for e in self.doc.of(ModelCurve) if e.dims and self._cur.Name.startswith("1-1/2")], "Constraints are not satisfied")
         self._cur.vals[p.name] = v
 
     def SetFormula(self, p, text):
@@ -294,6 +352,7 @@ class FamilyManager(object):
             need(p.inst or not self.params[n].inst, "a type formula reads the instance parameter " + n)
             need(p.name != n and p.name not in deps(self.params, n), "circular formula")
         p.formula, p.code, p.used = text, compile(code, p.name, "eval"), used
+        self.order = None
         self.doc.values()
 
     def AssociateElementParameterToFamilyParameter(self, ep, p):
@@ -372,9 +431,25 @@ class ReferencePlane(Element):
     def __init__(self, doc, normal, origin):
         Element.__init__(self, doc)
         self.Normal, self.o, self.dims = normal, origin, {}
+        self.refkind, self.origin, self.label = 14, False, None
+
+    Pinned, ref_texts = False, IS_REFERENCE
+
+    @property
+    def Name(self):
+        return self.label
+
+    @Name.setter
+    def Name(self, v):
+        self.doc.edit()
+        need(v not in [p.label for p in self.doc.of(ReferencePlane)], "The name is in use")
+        self.label = v
+
+    def get_Parameter(self, bip):
+        return RefParam(self) if "ELEM_REFERENCE_NAME" in bip.name else None
 
     def GetPlane(self):
-        return Plane.CreateByNormalAndOrigin(self.Normal, self.o)
+        return Plane.CreateByNormalAndOrigin(self.Normal, self.now())
 
     def GetReference(self):
         return Ref("plane", self)
@@ -557,6 +632,13 @@ class ModelCurve(Element):
     def __init__(self, doc, curve):
         Element.__init__(self, doc)
         self.curve, self.is_ref, self.label = curve, False, None
+        self.dims, self.refkind, self.origin = {}, 2, False
+        self.start = curve.a
+
+    ref_texts = LINE_REFERENCE
+
+    def get_Parameter(self, bip):
+        return RefParam(self) if self.is_ref and "ELEM_IS_REFERENCE" in bip.name and "nolineref" not in BROKEN else None
 
     def ChangeToReferenceLine(self):
         self.doc.edit()
@@ -603,6 +685,7 @@ class Dimension(Element):
 
 class FamilyInstanceReferenceType(object):
     CenterFrontBack, CenterLeftRight = "CenterFrontBack", "CenterLeftRight"
+    WeakReference, StrongReference = "Weak Reference", "Strong Reference"
 
 
 class FamilyInstance(Element):
@@ -632,7 +715,14 @@ class FamilyInstance(Element):
         need("flip" not in BROKEN, "Work plane cannot be flipped for this instance.")
         self.flipped = v
 
+    def GetReferenceName(self, ref):
+        return ref.which.label if isinstance(ref.which, ReferencePlane) else ""
+
     def GetReferences(self, kind):
+        if kind in ("Weak Reference", "Strong Reference"):
+            got = [p for p in self.sub.of(ReferencePlane) + [c for c in self.sub.of(ModelCurve) if c.is_ref]
+                   if p.ref_texts[p.refkind] == kind]
+            return [Ref("inst", self, which=p) for p in got] if got and "unseen" not in BROKEN else None
         return [Ref("inst", self, which=kind)]
 
     def params(self, vals=None):
@@ -838,13 +928,14 @@ class Create(object):
 
     def NewLinearDimension(self, view, line, refs):
         need("lineardim" not in BROKEN or refs[1].kind == "plane", "invalid reference")
-        need(refs[0].kind == "plane" and refs[1].kind in ("inst", "plane"), "invalid reference")
+        need(refs[0].kind == "plane" and refs[1].kind in ("inst", "plane", "line"), "invalid reference")
+        need(refs[1].kind != "line" or "linehandle" not in BROKEN, "invalid reference")
         a, b = refs[0].owner, refs[1].owner
         axis = "X" if abs(a.Normal.X) > 0.5 else "Y"
-        need(refs[1].kind == "plane" or refs[1].which == {"X": "CenterLeftRight", "Y": "CenterFrontBack"}[axis],
+        need(refs[1].kind != "inst" or refs[1].which == {"X": "CenterLeftRight", "Y": "CenterFrontBack"}[axis],
              "the references are not parallel")
         base = getattr(a.now(), axis)
-        span = getattr(b.loc if refs[1].kind == "inst" else b.o, axis) - base
+        span = getattr({"inst": lambda: b.loc, "plane": lambda: b.o, "line": lambda: b.start}[refs[1].kind](), axis) - base
         need(abs(span) > MIN_CURVE, "no distance to dimension")
         d = Dimension(self.doc, "length", b, abs(span))
         d.axis, d.base, d.sign = axis, base, 1 if span > 0 else -1
@@ -890,7 +981,8 @@ class Document(object):
         if family:
             self.OwnerFamily = Family(self)
             for n in (XYZ.BasisX, XYZ.BasisY):
-                ReferencePlane(self, n, XYZ.Zero)
+                rp = ReferencePlane(self, n, XYZ.Zero)
+                rp.refkind, rp.origin = (1 if n.X else 4), True
         self.level, self.busy = lv, False
 
     def __eq__(self, other):         # Revit's Document.Equals throws once the document is closed (run 1, 2026-12-22)
@@ -926,12 +1018,16 @@ class Document(object):
         t = ftype or self.fm._cur
         v = dict(t.vals) if t else {}
         v.update(over or {})
-        left = [p for p in self.fm.params.values() if p.formula]
-        while left:
-            ready = [p for p in left if not [q for q in p.used if q in [x.name for x in left]]]
-            for p in ready:
-                v[p.name] = eval(p.code, dict(FUNCS), {"v": v})
-                left.remove(p)
+        if self.fm.order is None:           # the order only changes with the parameters and formulas
+            left, self.fm.order = [p for p in self.fm.params.values() if p.formula], []
+            while left:
+                names_left = [x.name for x in left]
+                ready = [p for p in left if not [q for q in p.used if q in names_left]]
+                self.fm.order += [(p.name, p.code) for p in ready]
+                left = [p for p in left if p not in ready]
+        space = dict(FUNCS, v=v)
+        for name, code in self.fm.order:
+            v[name] = eval(code, space)
         return v
 
     def geometry(self, vals, path, t, bad_refs, flat=False):
@@ -1093,7 +1189,7 @@ class Transaction(object):
             e.__dict__.clear()
             e.__dict__.update(d)
         fm = self.doc.fm
-        fm.params = params
+        fm.params, fm.order = params, None
         for p, d in pvals:
             p.__dict__.clear()
             p.__dict__.update(d)
