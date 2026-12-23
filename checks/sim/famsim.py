@@ -15,7 +15,7 @@ FAULT = {"n": 0, "at": None}      # makes the at-th change to any document throw
 BROKEN = set()          # any of: faces, built, align, lineardim, symbolfaces, connectors, diameter, drift, facehost, partangle,
                         # linesketch, flip, angular, levelhost, levelsketch, point, deep, edges, nosolid, viewonly, downonly,
                         # norefs, stuckdim, projects, isref, oddrefs, linehandle, stuckhandle, tips, unseen, originref, nolineref, blanktext, handlejam,
-                        # planedim, setbackcommit, keepplanes, endlock, drainjam, trig, rimplane, nopurge, purgejam, stubborn, secondpass, loosechrome
+                        # planedim, setbackcommit, keepplanes, endlock, drainjam, trig, rimplane, stuckring, nopurge, purgejam, stubborn, secondpass, loosechrome
 MIN_CURVE = 0.00256
 EPS = 1e-6
 
@@ -196,7 +196,7 @@ class BuiltInParameter(object):
 
 
 names(BuiltInParameter, "FAMILY_WORK_PLANE_BASED FAMILY_ALWAYS_VERTICAL IS_VISIBLE_PARAM MATERIAL_ID_PARAM "
-      "EXTRUSION_END_PARAM CONNECTOR_DIAMETER CONNECTOR_RADIUS SYMBOL_NAME_PARAM ELEM_REFERENCE_NAME "
+      "EXTRUSION_START_PARAM EXTRUSION_END_PARAM CONNECTOR_DIAMETER CONNECTOR_RADIUS SYMBOL_NAME_PARAM ELEM_REFERENCE_NAME "
       "ELEM_IS_REFERENCE")
 
 
@@ -608,14 +608,17 @@ class Extrusion(Form):
         loops = [[c.radius for c in lp if isinstance(c, Arc)] for lp in self.profile]
         return math.pi * (loops[0][0] ** 2 - loops[1][0] ** 2) if loops[0] else 0.0
 
-    has = Form.has + ("EXTRUSION_END_PARAM",)
+    has = Form.has + ("EXTRUSION_START_PARAM", "EXTRUSION_END_PARAM")
 
     def faces(self, vals):
+        start = self.read("EXTRUSION_START_PARAM", vals, 0.0) if "stuckring" not in BROKEN else 0.0
         end = self.read("EXTRUSION_END_PARAM", vals)
-        need(end > 0, "the extrusion has no thickness")
+        if "stuckring" in BROKEN and "EXTRUSION_START_PARAM" in self.driven:
+            end = self.own["EXTRUSION_END_PARAM"]
+        need(end - start > MIN_CURVE, "the extrusion has no thickness")
         n = self.plane.Normal
         c = self.center
-        return [(c, n * -1), (c + n * end, n)]
+        return [(c + n * start, n * -1), (c + n * end, n)]
 
 
 class Revolution(Form):

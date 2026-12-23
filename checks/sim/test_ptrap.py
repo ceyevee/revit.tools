@@ -40,12 +40,17 @@ def close(a, b, tol=1e-6):
 
 
 # 1. the spec sheets
-check("H height", close(pt.INLET_Z - pt.BOTTOM, 4.3))
-check("F slip", close(pt.INLET_Z - pt.OUTLET_FOOT, 1.8))
+check("H height", all(close(pt.inlet_z(s) - pt.bottom(s), 4.3) for s in pt.SIZES))
+check("F slip on the 701-1", close(pt.inlet_z("small") - pt.OUTLET_FOOT, 1.8))
+# Chris's tape on a 704GBN-1 (2026-12-23): legs 5 outside to outside and 2 inside to inside, 5.5 to the top of the arm
+check("measured legs", close(pt.centers("large") + 1.5, 5.0) and close(pt.centers("large") - 1.5, 2.0))
+check("measured arm height", close(0.75 - pt.bottom("large"), 5.5))
+check("701-1 as before", close(pt.centers("small"), 3.1) and close(pt.bottom("small"), -4.55))
+check("the outlet leg has room under the nut", all(pt.bend_z(s) < pt.OUTLET_FOOT - 0.15 for s in pt.SIZES))
 check("bend starts at the nut", close(pt.OUTLET_FOOT + pt.NUT_H, -pt.BEND_R))
 for size, od in (("small", 1.25), ("large", 1.5)):
     check(size + " tube", pt.SIZES[size]["od"] == od)
-    check(size + " trap bottom", close(pt.bend_z(size) - pt.CENTERS / 2 - od / 2, pt.BOTTOM))
+    check(size + " trap bottom", close(pt.bend_z(size) - pt.centers(size) / 2 - od / 2, pt.bottom(size)))
     check(size + " deep escutcheon", max(r for r, x in pt.flange(size)) * 2 == 3.0
           and close(min(x for r, x in pt.flange(size)), -1.4) and close(max(x for r, x in pt.flange(size)), 0))
     check(size + " escutcheon lets the tube through", od / 2 < min(r for r, x in pt.flange(size)) < od / 2 + 0.02)
@@ -55,7 +60,7 @@ for size, od in (("small", 1.25), ("large", 1.5)):
         check("{} outline {} edges".format(size, n), short >= pt.MIN_EDGE, short)
     # the inlet nut clears the arm at the swing limit
     lim = math.radians(180 - pt.SIZES[size]["limit"])
-    check(size + " swing limit", pt.CENTERS * math.sin(lim) > od / 2 + pt.nut_radii(size)["outer"])
+    check(size + " swing limit", pt.centers(size) * math.sin(lim) > od / 2 + pt.nut_radii(size)["outer"])
     for s in pt.swing_steps(size):
         check("hinge stays off 0 and 180", 15 <= pt.hinge_angle(s, size) <= 165)
 
@@ -84,7 +89,7 @@ def crossed(o):
 
 # the drain connector's ring is buried in the nut, the outlet's ring is inside the arm
 for size in pt.SIZES:
-    seat, part = pt.inlet_seat(), pt.nut_cap(size, pt.INLET_Z - pt.NUT_H)
+    seat, part = pt.inlet_seat(size), pt.nut_cap(size, pt.inlet_z(size) - pt.NUT_H)
     mid = [sum(q[k] for q in seat) / 4.0 for k in (0, 1)]
     check(size + " connector ring is hidden", all(
         inside([q[k] + (mid[k] - q[k]) * 0.01 for k in (0, 1)], part) for q in seat), seat)
@@ -98,10 +103,11 @@ check("escutcheon meets the bend", [pt.expected("small", 7.5, a, 0, k)["hit_flag
         True, False, True, False, False, True, True])
 check("the escutcheon never moves the arm", len(set(pt.expected("small", 7.5, 2.5, 0, k)["arm"] for k in pt.BACKS)) == 1)
 lims = pt.TIPS["Trap Swing"]
-check("swing tip gives both limits", u"150\xb0 either way on the 1-1/4" in lims and u"145\xb0 on the 1-1/2" in lims, lims)
+check("swing tip gives the limit", u"past 150\xb0 either way on both sizes" in lims
+      and all(s["limit"] == 150.0 for s in pt.SIZES.values()), lims)
 check("wall of the shell", min(a[0] - b[0] for a, b in zip(pt.SHELL_OUT, reversed(pt.SHELL_IN))) > 0.03)
 check("ring edges", min(math.hypot(s[i][0] - s[i - 1][0], s[i][1] - s[i - 1][1])
-                        for s in (pt.inlet_seat(), pt.outlet_seat()) for i in range(4)) >= pt.MIN_EDGE)
+                        for s in (pt.inlet_seat("large"), pt.outlet_seat()) for i in range(4)) >= pt.MIN_EDGE)
 check("longest arm is the whole tube", pt.arm_used(99, 7.5) == 7.5 and pt.arm_used(99, 8.125) == 8.125)
 e = pt.expected("small", 7.5, 6.0, 90.0)
 check("swing 90", close(e["inlet"][0], -6.0) and close(e["inlet"][1], -3.1))
@@ -111,7 +117,7 @@ check("tips are for real parameters", all(n in used or n in [f[0] for f in pt.FO
 check("types, 1-1/2 first", [t[1:] for t in pt.TYPES] == [
     ("large", 8.125), ("large", 11.125), ("large", 15.0), ("small", 7.5), ("small", 9.5), ("small", 10.0)])
 check("drain handle clears the inlet nut", sum(pt.HANDLE_YS) / 2 - pt.nut_radii("large")["outer"] > 0.1
-      and min(pt.HANDLE_SETBACK * k - pt.CENTERS for k in (0.7, 0.9, 1.0)) > 0.5)
+      and min(pt.HANDLE_SETBACK * k - pt.centers("large") for k in (0.7, 0.9, 1.0)) > 0.5)
 
 
 # 2. the button
@@ -231,6 +237,9 @@ expect_ok("face without edge", ("edges",), u"no edge: placed")
 expect_ok("nested faces take no connector", ("deep",), u"Drain connector placed: on its own carrier")
 expect_ok("nested faces have no reference", ("norefs",), u"on its own carrier")
 expect_ok("dimension accepted but the elbow stays put", ("stuckdim",), u"plane, part aligned to it")
+# the connector's ring moves between the two sizes (1.7): one that stays put is never handed over
+expect_stop("ring keeps one height", ("stuckring",), u"small size: the ring is at")
+expect_ok("no dimension to the ring", ("lineardim",), u"plane, part aligned to it: follows both sizes")
 expect_stop("project test can't run", ("projects",), u"Project test ran to the end")
 expect_ok("only an angle on the part", ("faces", "built", "align"), u"angle on the part itself")
 
@@ -316,7 +325,7 @@ for broken, left in (((), 0), (("loosechrome",), 0), (("stubborn",), 3), (("seco
     want = {(): u": 2 passes removed 6 + 0", ("stubborn",): u": 2 passes removed 3 + 0, Revit refused 3:",
             # what Revit refuses in the first pass is tried again in the second
             ("secondpass",): u": 3 passes removed 0 + 6 + 0"}.get(broken)
-    check(name + " count", want is None or text.count(want) == 5, text)
+    check(name + " count", want is None or text.count(want) == 6, text)
     check(name + " verdict", left >= 6 or (u"OK Purge unused: nothing left" in text) == (left == 0), text)
     check(name + " names what is left", (u"    Leftover / " in text and u"can't be deleted" in text) == (broken == ("stubborn",)), text)
 
@@ -397,6 +406,11 @@ def formulas(name, text):
 
 
 pt_flange = pt.flange
+real_chain = F.FamilyManager.Set
+F.FamilyManager.Set = lambda self, p, v: None if p.name == "U Centers" and len(self.Types) > 1 else real_chain(self, p, v)
+kind, msg, report, saved = click(full=True)
+F.FamilyManager.Set = real_chain
+check("a type with the other size's U is caught", kind == "warn" and not saved and u"FAIL 1-1/4" in report, msg)
 mutated("connector on the small nut only", "SEAT_IN", (0.64, 0.82))
 mutated("no arm limit", "FORMULAS", formulas("Arm Used", "Adapter to Trap Center"))
 mutated("escutcheon doesn't move", "FORMULAS", formulas("Escutcheon Distance", "Escutcheon Setback"))
