@@ -12,9 +12,7 @@ labeled angle stays between 15 and 165.
 """
 import math
 
-CENTERS = 3.1            # C on the Dearborn sheets, both sizes
-HEIGHT = 4.3             # H
-SLIP = 1.8               # F, top of the inlet nut to the bottom of the outlet nut
+HEIGHT = 4.3             # H, inlet nut top to the bottom of the U, both sizes. Chris measured "very close to that" on 1-1/2"
 BEND_R = 1.55            # scaled from the sheet's drawing
 FLANGE_D = 3.0           # I, deep flange
 FLANGE_T = 1.4           # J, deep flange
@@ -23,10 +21,8 @@ SETBACK = 3.0            # from the escutcheon family's own origin to its back, 
                          # its handle is measured from; keeps both labeled distances above 0
 NUT_H = 0.5              # assumed
 NUT_BELOW = 0.38         # nut below its lip, the rest is above it
-ARM_ABOVE_BOTTOM = 4.55  # follows from H, F, the nut and a bend that starts at the top of the nut
-BOTTOM = -ARM_ABOVE_BOTTOM
-INLET_Z = BOTTOM + HEIGHT                    # top of the inlet nut, where the drain connector sits
-OUTLET_FOOT = INLET_Z - SLIP                 # bottom of the outlet nut
+OUTLET_FOOT = -BEND_R - NUT_H                # bottom of the outlet nut: the bend starts at its top, as drawn
+RING_BASE = -2.0         # the drain connector's ring is measured up from here, so its offsets stay above 0
 MIN_STRAIGHT = 0.5625    # the fab adapter's connection point is about this far inside its face (Chris's screenshot,
                          # 2026-12-22), so a shorter straight part puts the bend in the adapter
 HANDLE_SETBACK = 6.0
@@ -37,8 +33,11 @@ RIM_YS = (HANDLE_SETBACK * 0.15, HANDLE_SETBACK * 0.35)     # the escutcheon han
 HINGE_START = 60.0       # angle each hinge is drawn at
 MIN_EDGE = 0.0325        # Revit refuses curves shorter than about 1/32"
 
-SIZES = {"small": {"od": 1.25, "wall": 0.054, "limit": 150.0},
-         "large": {"od": 1.5, "wall": 0.035, "limit": 145.0}}
+# centers: C, the U's legs. arm: the arm's center above the bottom of the U.
+# large: measured by Chris on the Dearborn 704GBN-1 he installs (2026-12-23): 3.5 center to center, 5.5 to the top of the
+# arm. The Dearborn sheets say 3.1 for C. small: C from the 701-1 sheet, arm height scaled from its drawing.
+SIZES = {"small": {"od": 1.25, "wall": 0.054, "limit": 150.0, "centers": 3.1, "arm": 4.55},
+         "large": {"od": 1.5, "wall": 0.035, "limit": 150.0, "centers": 3.5, "arm": 4.75}}
 
 # (type name, size, wall tube length D)
 # The first one is what Revit places first: 1-1/4" is rare (Chris, 2026-12-22).
@@ -86,9 +85,8 @@ TIPS = {"Adapter to Trap Center": u"From the trap adapter's connection point to 
         "Longest Reach": u"The most Adapter to Trap Center can be: the full Tube Length.",
         "Shortest Reach": u"The least Adapter to Trap Center can be: the bend meets the trap adapter there.",
         "Trap Swing": u"Turns the U around the arm's down leg. 0 points straight away from the wall. The inlet nut hits "
-                      u"the arm past {:.0f}\xb0 either way on the 1-1/4\" trap and {:.0f}\xb0 on the 1-1/2\". On a short "
-                      u"arm the wall or the escutcheon can be in the way sooner.".format(
-                          SIZES["small"]["limit"], SIZES["large"]["limit"]),
+                      u"the arm past {:.0f}\xb0 either way on both sizes. On a short arm the wall or the escutcheon can be "
+                      u"in the way sooner.".format(max(s["limit"] for s in SIZES.values())),
         "Escutcheon Handle": u"Don't type this. Drag the handle on the escutcheon's back edge to the wall or finish "
                              u"face. It goes no further back than 1-1/4\" behind the connection point.",
         "Escutcheon Hits Bend": u"Checked when the escutcheon runs into the arm's bend. The escutcheon stays where you "
@@ -134,7 +132,8 @@ def expected(size, tube_length, length, swing, back=0.0):
     a = arm_used(length, tube_length)
     s = swing_used(swing, size)
     t = math.radians(180.0 + s)
-    return {"inlet": (-a + CENTERS * math.cos(t), CENTERS * math.sin(t), INLET_Z),
+    c = centers(size)
+    return {"inlet": (-a + c * math.cos(t), c * math.sin(t), inlet_z(size)),
             "arm": a, "arm_flag": a != length, "swing_flag": s != swing,
             "escutcheon": (back_used(back) - SETBACK, 0.0, 0.0),
             "hit_flag": a - BEND_R < FLANGE_T - back_used(back)}
@@ -145,14 +144,32 @@ def circle_radii(size):
     return d["od"] / 2.0, d["od"] / 2.0 - d["wall"]
 
 
+def centers(size):
+    return SIZES[size]["centers"]
+
+
+def bottom(size):
+    return -SIZES[size]["arm"]
+
+
+def inlet_z(size):
+    """Top of the inlet nut, where the drain connector sits."""
+    return bottom(size) + HEIGHT
+
+
+def ring_top(size):
+    """The same height, measured from RING_BASE."""
+    return inlet_z(size) - RING_BASE
+
+
 def bend_z(size):
-    return BOTTOM + SIZES[size]["od"] / 2.0 + CENTERS / 2.0
+    return bottom(size) + SIZES[size]["od"] / 2.0 + centers(size) / 2.0
 
 
 def inlet_leg(size):
     """(radius, z) outline turned around the inlet axis: a widened socket for the tailpiece."""
     r, ri = circle_radii(size)
-    w, sr, b, top = r - ri, r + 0.01, bend_z(size), INLET_Z - (NUT_H - NUT_BELOW)
+    w, sr, b, top = r - ri, r + 0.01, bend_z(size), inlet_z(size) - (NUT_H - NUT_BELOW)
     return [(ri, b), (r, b), (r, b + 0.24), (sr + w, b + 0.34), (sr + w, top), (sr, top), (sr, b + 0.34),
             (ri, b + 0.24)]
 
@@ -209,10 +226,10 @@ SEAT_OUT = (0.528, 0.565)       # and of the one inside the bore of the arm, at 
 SEAT_T = 0.04                   # thickness of both
 
 
-def inlet_seat():
+def inlet_seat(size):
     """(radius, z) outline, flush with the top of the inlet nut."""
-    a, b = SEAT_IN
-    return [(a, INLET_Z - SEAT_T), (b, INLET_Z - SEAT_T), (b, INLET_Z), (a, INLET_Z)]
+    (a, b), z = SEAT_IN, inlet_z(size)
+    return [(a, z - SEAT_T), (b, z - SEAT_T), (b, z), (a, z)]
 
 
 def outlet_seat():

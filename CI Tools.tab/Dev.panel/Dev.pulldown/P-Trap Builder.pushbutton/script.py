@@ -26,13 +26,14 @@ import ci_ui
 from ci_family import purge_unused
 
 TITLE = "P-Trap Builder"
-BUILD = "1.6"
+BUILD = "1.7"
 FAMILY_NAME = u"Chrome P-Trap"
 TOL = 0.01              # inches
 ANGLE_TOL = 0.05        # degrees
 FOLDER = os.path.join(os.path.expanduser("~"), "Documents", "CI Tools Snapshots", "P-Trap")
 RUNNING = os.path.join(FOLDER, "P-Trap running log.txt")
 FLAGS = ("Small Size", "Large Size")
+CHAIN = ("U Centers", "Inlet Level")    # what differs by size in the U, passed down through both hinges
 
 ui = ci_ui.UI(TITLE, build=BUILD, dev=True)
 app = HOST_APP.app
@@ -399,19 +400,95 @@ def nut(doc, size, x, foot):
     return [band, turned(doc, pt.nut_cap(size, foot), x)]
 
 
-def build_u(template):
+def add_chain(doc):
+    """The U's own lengths, starting at the size every family is drawn in."""
+    size = pt.TYPES[0][1]
+    for n, v in zip(CHAIN, (pt.centers(size), pt.ring_top(size))):
+        add_param(doc, n, DB.SpecTypeId.Length, DB.GroupTypeId.Constraints, True, v / 12.0)
+
+
+def build_ring(template):
+    """The ring that carries the drain connector. One ring for both sizes, or the connector would sit on something that
+    is hidden in the other size. So it moves: its height is a parameter here, its distance from the arm where it's used."""
+    doc = new_family(template, "CI P-Trap Drain", True)
+    with Change(doc, "Model the ring"):
+        spec, group = DB.SpecTypeId.Length, DB.GroupTypeId.Constraints
+        add_param(doc, "Finish", DB.SpecTypeId.Reference.Material, DB.GroupTypeId.Materials, True)
+        add_param(doc, "Inlet Level", spec, group, True, pt.ring_top(pt.TYPES[0][1]) / 12.0)
+        add_param(doc, "Ring Thickness", spec, group, False, pt.SEAT_T / 12.0)
+        add_param(doc, "Ring Bottom", spec, group, True)
+        doc.FamilyManager.SetFormula(fam_param(doc, "Ring Bottom"), "Inlet Level - Ring Thickness")
+        at, up = P(0, 0, pt.RING_BASE), DB.XYZ.BasisZ
+        ring = doc.FamilyCreate.NewExtrusion(
+            True, loops(circle(at, pt.SEAT_IN[1], DB.XYZ.BasisX, DB.XYZ.BasisY),
+                        circle(at, pt.SEAT_IN[0], DB.XYZ.BasisX, DB.XYZ.BasisY)),
+            sketch(doc, up, at), pt.ring_top(pt.TYPES[0][1]) / 12.0)
+        drive(doc, ring.get_Parameter(DB.BuiltInParameter.EXTRUSION_START_PARAM), "Ring Bottom")
+        drive(doc, ring.get_Parameter(DB.BuiltInParameter.EXTRUSION_END_PARAM), "Inlet Level")
+        finish_form(doc, ring)
+    return doc
+
+
+def set_chain(doc, size):
+    with Change(doc, "Lengths of the {} size".format(size)):
+        for n, v in zip(CHAIN, (pt.centers(size), pt.ring_top(size))):
+            doc.FamilyManager.Set(fam_param(doc, n), v / 12.0)
+
+
+def ring_error(doc, inst_id):
+    """Moves the ring to the other size's inlet and back. Returns None, or what went wrong."""
+    first = pt.TYPES[0][1]
+    for size in [s for s in sorted(pt.SIZES) if s != first] + [first]:
+        set_chain(doc, size)
+        want = (pt.centers(size), 0.0, pt.inlet_z(size))
+        got = [inch(o) for o, f in seat_faces(doc.GetElement(inst_id), False, need_ref=False)]
+        if not got or gap(got[0], want) > TOL:
+            return u"{} size: the ring is at {}, expected {}".format(size, show(got[0]) if got else u"no place", show(want))
+    return None
+
+
+def add_ring(doc, ring):
+    """Puts the ring in the U, at the inlet of either size. Without it the drain connector gets a carrier."""
+    log(u"Connector ring in the U")
+    c = pt.centers(pt.TYPES[0][1])
+    sym = load_into(ring, doc, "CI P-Trap Drain")
+    for way, attach in SLIDE_WAYS:
+        inst_id, before = None, planes_of(doc)
+        try:
+            with Change(doc, "Place the ring"):
+                inst = place_flat(doc, sym, P(c, 0, 0), DB.XYZ.BasisX)
+                view = plan_view(doc)
+                attach(doc, view, inst, plane_of(doc, "X"), c, "U Centers")
+                pass_down(doc, inst, ("Finish", "Inlet Level"))
+                lock(doc, view, plane_of(doc, "Y").GetReference(), center_ref(inst, "CenterFrontBack"),
+                     u"ring to the centerline")
+                inst_id = inst.Id
+            bad = ring_error(doc, inst_id)
+        except Exception as ex:
+            bad = reason(ex)
+            log_lines()
+        if bad is None:
+            log(u"  {}: follows both sizes".format(way))
+            return
+        log(u"  {}: didn't work: {}".format(way, bad))
+        remove(doc, [inst_id] + [i for u, i in planes_of(doc).items() if u not in before])
+        set_chain(doc, pt.TYPES[0][1])
+
+
+def build_u(template, ring):
     doc = new_family(template, "CI P-Trap U", True)
     with Change(doc, "Model the U"):
         add_common(doc)
+        add_chain(doc)
         for size in sorted(pt.SIZES):
-            c, b = pt.CENTERS, pt.bend_z(size)
+            c, b = pt.centers(size), pt.bend_z(size)
             arc = DB.Arc.Create(P(0, 0, b), P(c, 0, b), P(c / 2, 0, b - c / 2))
             forms = [tube(doc, [arc], size), turned(doc, pt.outlet_leg(size), 0),
                      turned(doc, pt.inlet_leg(size), c)]
-            forms += nut(doc, size, c, pt.INLET_Z - pt.NUT_H)
+            forms += nut(doc, size, c, pt.inlet_z(size) - pt.NUT_H)
             for f in forms:
                 finish_form(doc, f, size)
-        finish_form(doc, flat_ring(doc, P(pt.CENTERS, 0, pt.INLET_Z), pt.SEAT_IN, DB.XYZ.BasisX, DB.XYZ.BasisY))
+    add_ring(doc, ring)
     return doc
 
 
@@ -649,7 +726,7 @@ def draw_hinge(doc, sym, attach, has_hinge):
     """The nested part, attached one way. has_hinge: it has its own hinge, which turns by the same angle."""
     inst = attach(doc, plan_view(doc), sym)
     doc.Regenerate()
-    pass_down(doc, inst, FLAGS + ("Finish",) + (("Hinge Angle",) if has_hinge else ()))
+    pass_down(doc, inst, FLAGS + CHAIN + ("Finish",) + (("Hinge Angle",) if has_hinge else ()))
     return inst
 
 
@@ -677,6 +754,7 @@ def hinge_family(template, name, child, child_name, attach, has_hinge):
         sym = load_into(child, doc, child_name)
         with Change(doc, "Hinge parameters"):
             add_common(doc)
+            add_chain(doc)
             add_param(doc, "Hinge Angle", DB.SpecTypeId.Angle, DB.GroupTypeId.Constraints, True,
                       math.radians(pt.HINGE_START))
         with Change(doc, "Draw the hinge"):
@@ -726,7 +804,8 @@ def add_parameters(doc):
     for n, v in (("Tube Size", pt.SIZES[size]["od"]), ("Tube Length", tube_length),
                  ("Shortest Straight", pt.MIN_STRAIGHT), ("Bend Radius", pt.BEND_R), ("Escutcheon Depth", pt.FLANGE_T),
                  ("Escutcheon Setback", pt.SETBACK), ("Least Setback", pt.handle_value(pt.BACK_MAX)),
-                 ("Handle Setback", pt.HANDLE_SETBACK), ("U Centers", pt.CENTERS)):
+                 ("Handle Setback", pt.HANDLE_SETBACK), ("U Centers", pt.centers(size)),
+                 ("Inlet Level", pt.ring_top(size))):
         add_param(doc, n, S.Length, G.Constraints, False, v / 12.0)
     for n, v in (("Swing Limit", pt.SIZES[size]["limit"]), ("Square Angle", 90.0)):
         add_param(doc, n, S.Angle, G.Constraints, False, math.radians(v))
@@ -975,9 +1054,10 @@ def inlet_plane(doc, view, wall, made):
     from the down leg. So the distance to the handle is still Adapter to Trap Center, typed or dragged."""
     far = fixed_plane(doc, view, wall, "X", pt.HANDLE_SETBACK, "Handle Setback", u"plane behind the adapter", made)
     with Change(doc, "Plane that follows the swing"):
-        plane = new_plane(doc, view, P(-pt.CENTERS, -1, 0), P(-pt.CENTERS, 1, 0))
+        c = pt.centers(pt.TYPES[0][1])
+        plane = new_plane(doc, view, P(-c, -1, 0), P(-c, 1, 0))
         label_distance(doc, view, far.GetReference(), plane.GetReference(),
-                       DB.Line.CreateBound(P(pt.HANDLE_SETBACK, 11, 0), P(-pt.CENTERS, 11, 0)), "Handle Along")
+                       DB.Line.CreateBound(P(pt.HANDLE_SETBACK, 11, 0), P(-c, 11, 0)), "Handle Along")
         hide_plane(plane)
     made.append(plane.Id)
     return plane
@@ -1038,8 +1118,8 @@ def handle_ends(name, held, size, arm, back, swing):
     if name == LEG:
         return [(-arm, y, 0.0) for y in ys]
     turn = math.radians(180.0 + pt.swing_used(swing, size))
-    aside = pt.CENTERS * math.sin(turn) if held else 0.0
-    return [(pt.CENTERS * math.cos(turn) - arm, y + aside, 0.0) for y in ys]
+    aside = pt.centers(size) * math.sin(turn) if held else 0.0
+    return [(pt.centers(size) * math.cos(turn) - arm, y + aside, 0.0) for y in ys]
 
 
 def handle_error(doc, handle, size=pt.TYPES[0][1], **pose):
@@ -1326,14 +1406,9 @@ def on_nested(doc, inst, want):
     return None
 
 
-def add_carrier(doc, template, want):
+def add_carrier(doc, ring, want):
     """Backup: a ring of its own, one level deep, that follows the inlet nut by formula instead of by the hinges."""
-    child = new_family(template, "CI P-Trap Drain", True)
-    with Change(child, "Model the ring"):
-        add_param(child, "Finish", DB.SpecTypeId.Reference.Material, DB.GroupTypeId.Materials, True)
-        ring = flat_ring(child, P(0, 0, pt.INLET_Z), pt.SEAT_IN, DB.XYZ.BasisX, DB.XYZ.BasisY)
-        finish_form(child, ring)
-    sym = load_into(child, doc, "CI P-Trap Drain")
+    sym = load_into(ring, doc, "CI P-Trap Drain")
     view, away = plan_view(doc), pt.CARRIER_OFFSET
     with Change(doc, "Drain carrier"):
         size = (DB.SpecTypeId.Length, DB.GroupTypeId.Constraints)
@@ -1352,11 +1427,51 @@ def add_carrier(doc, template, want):
         label_distance(doc, view, plane_of(doc, "Y").GetReference(), far_y.GetReference(), along_y, "Carrier Offset")
         label_distance(doc, view, far_x.GetReference(), center_ref(inst, "CenterLeftRight"), along_x, "Drain X")
         label_distance(doc, view, far_y.GetReference(), center_ref(inst, "CenterFrontBack"), along_y, "Drain Y")
-        pass_down(doc, inst, ("Finish",))
+        pass_down(doc, inst, ("Finish", "Inlet Level"))
         return inst.Id
 
 
-def add_connectors(doc, template, seat, elbow_id):
+def inlet_error(doc, inlet):
+    """Switches between the sizes and back. Returns None when the drain connector goes along, or what went wrong."""
+    first = pt.TYPES[0][1]
+    try:
+        for size in [s for s in sorted(pt.SIZES) if s != first] + [first]:
+            with Change(doc, "Switch size"):
+                set_size(doc, size)
+            conn = doc.GetElement(inlet)
+            if conn is None:
+                return u"Revit deleted the connector"
+            want = pt.expected(size, pt.TYPES[0][2], 6.0, 0.0)["inlet"]
+            if gap(inch(conn.Origin), want) > TOL:
+                return u"{} size: the connector is at {}, expected {}".format(size, show(inch(conn.Origin)), show(want))
+    except Exception as ex:
+        return reason(ex)
+    return None
+
+
+def drain_connector(doc, ring, elbow_id):
+    """On the ring in the U, or else on a ring of its own. Either has to go along when the size changes.
+    Returns (id, way), or (None, "")."""
+    want = pt.expected(pt.TYPES[0][1], pt.TYPES[0][2], 6.0, 0.0)["inlet"]
+    for way, part in ((u"on the inlet nut", lambda: elbow_id), (u"on its own carrier", lambda: add_carrier(doc, ring, want))):
+        inlet = None
+        try:
+            inlet = on_nested(doc, doc.GetElement(part()), want)
+            bad = u"no face takes it" if inlet is None else inlet_error(doc, inlet)
+        except Exception as ex:
+            bad = reason(ex)
+            log_lines()
+        if bad is None:
+            return inlet, way
+        log(u"  drain connector {}: {}".format(way, bad))
+        with Change(doc, "Back to the first size"):
+            set_size(doc, pt.TYPES[0][1])
+            if inlet is not None and doc.GetElement(inlet) is not None:
+                doc.Delete(inlet)
+    return None, u""
+
+
+def add_connectors(doc, ring, seat, elbow_id):
     log(u"Connectors")
     set_values(doc, "Start pose", arm=6.0, swing=0.0)
 
@@ -1367,20 +1482,20 @@ def add_connectors(doc, template, seat, elbow_id):
     outlet = try_connector(doc, into_wall, "outlet", (0, 0, 0), DB.XYZ.BasisX)
     if not check(outlet is not None, u"Outlet connector placed"):
         blocked.append(u"outlet connector")
-    want = pt.expected(pt.TYPES[0][1], pt.TYPES[0][2], 6.0, 0.0)["inlet"]
-    way = u"on the inlet nut"
-    inlet = on_nested(doc, doc.GetElement(elbow_id), want)
-    if inlet is None:
-        way = u"on its own carrier"
-        log(u"  trying a separate carrier for the drain connector")
-        try:
-            inlet = on_nested(doc, doc.GetElement(add_carrier(doc, template, want)), want)
-        except Exception as ex:
-            log(u"    carrier: {}".format(reason(ex)))
-            log_lines()
-    if not check(inlet is not None, u"Drain connector placed", way if inlet is not None else u""):
+    inlet, way = drain_connector(doc, ring, elbow_id)
+    if not check(inlet is not None, u"Drain connector placed", way):
         blocked.append(u"drain connector")
     return outlet, inlet
+
+
+def set_size(doc, size):
+    """Everything that makes the current type a 1-1/4 or a 1-1/2, except its tube length."""
+    fm = doc.FamilyManager
+    fm.Set(fam_param(doc, "Large Size"), 1 if size == "large" else 0)
+    fm.Set(fam_param(doc, "Tube Size"), pt.SIZES[size]["od"] / 12.0)
+    fm.Set(fam_param(doc, "Swing Limit"), math.radians(pt.SIZES[size]["limit"]))
+    for n, v in zip(CHAIN, (pt.centers(size), pt.ring_top(size))):
+        fm.Set(fam_param(doc, n), v / 12.0)
 
 
 def add_types(doc):
@@ -1391,10 +1506,8 @@ def add_types(doc):
                 fm.RenameCurrentType(name)
             else:
                 fm.NewType(name)
-            fm.Set(fam_param(doc, "Large Size"), 1 if size == "large" else 0)
-            fm.Set(fam_param(doc, "Tube Size"), pt.SIZES[size]["od"] / 12.0)
+            set_size(doc, size)
             fm.Set(fam_param(doc, "Tube Length"), tube_length / 12.0)
-            fm.Set(fam_param(doc, "Swing Limit"), math.radians(pt.SIZES[size]["limit"]))
 
 
 # ---- self-test ----------------------------------------------------------------------------------
@@ -1658,7 +1771,8 @@ def run():
         raise BuildError(u"Can't find 'Generic Model.rft' under {}".format(app.FamilyTemplatePath))
     log(u"Template: {}".format(template))
     progress(2, u"Modeling the U")
-    u = build_u(template)
+    ring = build_ring(template)
+    u = build_u(template, ring)
     progress(8, u"Building the first hinge")
     hinge = build_hinge(template, "CI P-Trap Hinge", u, "CI P-Trap U")
     progress(15, u"Building the second hinge")
@@ -1676,10 +1790,10 @@ def run():
         seat_id = add_arm(doc).Id
     progress(26, u"Making the arm slide")
     common = FLAGS + ("Finish",)
-    elbow_id = add_slider(doc, sym, u"Arm", -6, "Arm Used", "arm", common + ("Hinge Angle",))
+    elbow_id = add_slider(doc, sym, u"Arm", -6, "Arm Used", "arm", common + CHAIN + ("Hinge Angle",))
     shell_id = add_slider(doc, shell_sym, u"Escutcheon", -pt.SETBACK, "Escutcheon Distance", "back", common)
     progress(32, u"Adding the connectors")
-    ids = add_connectors(doc, template, doc.GetElement(seat_id), elbow_id)
+    ids = add_connectors(doc, ring, doc.GetElement(seat_id), elbow_id)
     progress(36, u"Adding the drag handles")
     handles = add_handles(doc, wall_id)
     put_back = fix_adapter_end(doc, wall_id, elbow_id, shell_id, ids[0], handles) if handles else None
