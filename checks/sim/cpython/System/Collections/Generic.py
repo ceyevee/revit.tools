@@ -5,3 +5,6 @@ class _List(list):
 class _L(object):
     def __getitem__(s, t): return lambda items=(): _List(items)
 List = _L()
+class _H(object):
+    def __getitem__(s, t): return lambda items=(): set(items)
+HashSet = _H()

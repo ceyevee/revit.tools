@@ -32,6 +32,8 @@ MIN_STRAIGHT = 0.5625    # the fab adapter's connection point is about this far 
 HANDLE_SETBACK = 6.0
 HANDLE_YS = (HANDLE_SETBACK * 0.1, HANDLE_SETBACK * 0.3)    # the drain handle's line, sideways from the inlet's center:
                          # its middle clears the nut, so it isn't under the connector's grip
+RIM_YS = (HANDLE_SETBACK * 0.15, HANDLE_SETBACK * 0.35)     # the escutcheon handle's line: its middle is on the rim, its ends
+                         # are never where the drain handle's planes are when it's drawn
 HINGE_START = 60.0       # angle each hinge is drawn at
 MIN_EDGE = 0.0325        # Revit refuses curves shorter than about 1/32"
 
@@ -66,7 +68,10 @@ FORMULAS = [("Small Size", "not(Large Size)"),
             # where the drain handle's helper planes go, measured from planes Handle Setback to the side
             ("Handle Along", "Handle Setback + U Centers * cos(Swing Used)"),
             ("Handle Near", "Handle Setback * 0.9 + U Centers * sin(Swing Used)"),
-            ("Handle Far", "Handle Setback * 0.7 + U Centers * sin(Swing Used)")]
+            ("Handle Far", "Handle Setback * 0.7 + U Centers * sin(Swing Used)"),
+            # what holds the ends of the escutcheon handle's line
+            ("Rim Near", "Handle Setback * 0.15"),
+            ("Rim Far", "Handle Setback * 0.35")]
 
 
 # Backup for the drain connector: a ring placed by formula, measured from planes set CARRIER_OFFSET to the side.
