@@ -26,7 +26,7 @@ import ci_ui
 from ci_family import purge_unused
 
 TITLE = "P-Trap Builder"
-BUILD = "1.5"
+BUILD = "1.6"
 FAMILY_NAME = u"Chrome P-Trap"
 TOL = 0.01              # inches
 ANGLE_TOL = 0.05        # degrees
@@ -49,6 +49,7 @@ FIXED = u"Fixed plane: "
 FACE = u"Adapter Face"
 chrome = []             # the id of the material, never purged
 purged = []             # what went wrong while purging
+kept_back = []          # how many items Revit wouldn't delete, per purge
 
 
 class BuildError(Exception):
@@ -220,7 +221,7 @@ def close(doc):
 def purge(doc, what, keep=()):
     """Purge Unused in the family editor. Leaner is better, but a purge that doesn't work never stops the build."""
     try:
-        got = purge_unused(doc, Change, keep)
+        got = purge_unused(doc, Change, keep, reason)
     except Exception as ex:
         purged.append(u"{}: {}".format(what, reason(ex)))
         log(u"  Purge unused, {}".format(purged[-1]))
@@ -228,7 +229,13 @@ def purge(doc, what, keep=()):
     if got is None:
         purged.append(u"this Revit has no purge for tools: use Manage > Purge Unused in the family")
         return
-    log(u"  Purge unused, {}: {} removed{}".format(what, got[0], u", {} can't be deleted".format(got[1]) if got[1] else u""))
+    counts, refused = got
+    log(u"  Purge unused, {}: {} passes removed {}{}".format(
+        what, len(counts), u" + ".join(unicode(n) for n in counts),
+        u", Revit refused {}:".format(len(refused)) if refused else u""))
+    kept_back.append(len(refused))
+    for name, why in refused:
+        log(u"    {}: {}".format(name, why))
 
 
 def load_into(child, parent, name):
@@ -1511,7 +1518,8 @@ def flex_test(doc, wall_id, ids, elbow_id, shell_id, handles, put_back):
             handles = []
         purge(doc, FAMILY_NAME, chrome)
         got = flex_family(doc, ids, elbow_id, shell_id, handles)
-    extra(not purged, u"Purge unused", u"; ".join(sorted(set(purged))))
+    extra(not purged, u"Purge unused", u"; ".join(sorted(set(purged))) or (
+        u"Revit refused {} items, named above".format(sum(kept_back)) if sum(kept_back) else u"nothing left"))
     for ok, name, detail in got:
         check(ok, name, detail)
     return handles

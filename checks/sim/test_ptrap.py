@@ -304,7 +304,7 @@ def look(self, path, opts):
     real_save(self, path, opts)
 
 
-for broken, left in (((), 0), (("loosechrome",), 0), (("stubborn",), 3), (("nopurge",), 6), (("purgejam",), 6)):
+for broken, left in (((), 0), (("loosechrome",), 0), (("stubborn",), 3), (("secondpass",), 0), (("nopurge",), 6), (("purgejam",), 6)):
     del saves[:]
     F.Document.SaveAs = look
     text = click(broken)[2]
@@ -313,7 +313,12 @@ for broken, left in (((), 0), (("loosechrome",), 0), (("stubborn",), 3), (("nopu
     check(name, len(saves) >= 4 and [s for s in saves if s[1] != left] == [], saves)
     check(name + " keeps the chrome", [s[2] for s in saves if s[0] == u"Chrome P-Trap.rfa"] == [1], saves)
     check(name + " report", (u"OK Purge unused" in text) == (left < 6) and u"FAIL" not in text, text)
-    check(name + " count", (u"3 removed, 3 can't be deleted" in text) == (broken == ("stubborn",)), text)
+    want = {(): u": 2 passes removed 6 + 0", ("stubborn",): u": 2 passes removed 3 + 0, Revit refused 3:",
+            # what Revit refuses in the first pass is tried again in the second
+            ("secondpass",): u": 3 passes removed 0 + 6 + 0"}.get(broken)
+    check(name + " count", want is None or text.count(want) == 5, text)
+    check(name + " verdict", left >= 6 or (u"OK Purge unused: nothing left" in text) == (left == 0), text)
+    check(name + " names what is left", (u"    Leftover / " in text and u"can't be deleted" in text) == (broken == ("stubborn",)), text)
 
 # Revit refuses a move after the adapter end was changed: everything goes back and the family is still good
 real_edit, state = F.FamilyManager.Set, {"left": 0}
