@@ -29,7 +29,7 @@ Edit loop = `--quick`. Hand over only on a full pass. The output ends with REVIT
 | `lib/ci_endconn.py` | Connector panel logic: `run(button, "Group: Name", undo_name)` sets each selected pipe's free end. Grooved and Weld are 1-line buttons that call it; a new connector type = copy a button folder, new title, icon and name. |
 | `lib/ci_ui_text.py` | Pure logic for ci_ui (colors, wording, search `filter_items`, placement). |
 | `lib/ci_ptrap.py` | P-Trap Builder numbers: spec-sheet dimensions, sizes, family formulas, expected positions. Pure Python. |
-| `lib/ci_family.py` | Shared by buttons that build families: `purge_unused(doc, Change, keep)`, Purge Unused in the family editor. Every new family gets it. |
+| `lib/ci_family.py` | Shared by buttons that build families: `purge_unused(doc, Change, keep)`, Purge Unused in the family editor, at least two full passes per family. Every new family gets it. |
 | `lib/ci_valvepicker.py` | Swap Valve's valve list (catalog, recent, same-system filter, search name+palette only). Pure Python. |
 | `CI Tools.tab/Piping.panel/Swap Valve.pushbutton/script.py` | The big tool (~1.7k lines). Test hooks: `__ci_test__`. History: `docs/swap-valve.md`. |
 | `CI Tools.tab/Dev.panel/Dev.pulldown/Swap Valve Test.pushbutton/` | In-Revit self-test: builds runs, drives Swap Valve (via `__ci_test__` hooks), checks, rolls back, writes a report. Click = quick (~10 cases), Shift+click = every case. Saves part picks to `Documents\CI Tools Snapshots\SwapValveTest plan.json`. |

@@ -15,7 +15,7 @@ FAULT = {"n": 0, "at": None}      # makes the at-th change to any document throw
 BROKEN = set()          # any of: faces, built, align, lineardim, symbolfaces, connectors, diameter, drift, facehost, partangle,
                         # linesketch, flip, angular, levelhost, levelsketch, point, deep, edges, nosolid, viewonly, downonly,
                         # norefs, stuckdim, projects, isref, oddrefs, linehandle, stuckhandle, tips, unseen, originref, nolineref, blanktext, handlejam,
-                        # planedim, setbackcommit, keepplanes, endlock, drainjam, trig, rimplane, nopurge, purgejam, stubborn, loosechrome
+                        # planedim, setbackcommit, keepplanes, endlock, drainjam, trig, rimplane, nopurge, purgejam, stubborn, secondpass, loosechrome
 MIN_CURVE = 0.00256
 EPS = 1e-6
 
@@ -1054,6 +1054,7 @@ class Document(object):
     def _unused(self, categories):
         need("purgejam" not in BROKEN, "can't look for unused elements")
         need(not categories, "all categories: an empty set")
+        self.looks += 1
         left = self.of(Leftover)
         out = [e for e in left if e.Id.Value not in [x.inside.Id.Value for x in left if x.inside]]
         return [e.Id for e in out + (self.of(Material) if "loosechrome" in BROKEN else [])]
@@ -1072,6 +1073,13 @@ class Document(object):
 
     def Delete(self, eid):
         self.edit()
+        if not hasattr(eid, "Value"):        # a list of ids
+            for i in eid:
+                if i.Value in self.els:
+                    self.Delete(i)
+            return
+        need("secondpass" not in BROKEN or not isinstance(self.els[eid.Value], Leftover) or not self.els[eid.Value].inside
+             or self.looks > 2, "ElementId cannot be deleted")
         need("keepplanes" not in BROKEN or not isinstance(self.els[eid.Value], ReferencePlane), "can't be deleted")
         if "stubborn" in BROKEN and isinstance(self.els[eid.Value], Leftover) and not self.els[eid.Value].inside:
             FAILURES.append(Message(u"can't be deleted", FailureSeverity.Error))
@@ -1083,7 +1091,7 @@ class Document(object):
                 e.ends[i] = tuple(p for p in planes if p is not gone)
         gone.alive = False
 
-    regens = 0
+    regens = looks = 0
 
     def Regenerate(self):
         self.edit()
