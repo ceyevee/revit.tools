@@ -49,6 +49,7 @@ hidden = [(w, e[0]) for w in sorted(seen_words) for e in ut.filter_items(sample,
 check("every pick search hit shows the word in its row", not hidden, hidden[:5])
 check("bar empty", ut.bar_parts(u"Click a valve", 0, None) == (u"Click a valve", u"", u""))
 check("bar count", ut.bar_parts(u"Click", 3, u"Nibco")[1:] == (u"3", u"swapped \u00b7 last: Nibco"))
+check("bar verb", ut.bar_parts(u"Click", 3, u"A-03", u"numbered")[2] == u"numbered \u00b7 last: A-03")
 rows = ut.check_rows([{"kind": "err", "badge": "left open", "title": "A", "ids": [5, None]},
                       {"badge": "not swapped", "title": "B", "detail": "why", "ids": [6]},
                       {"kind": "err", "badge": "Left open", "title": "C"}])
@@ -110,6 +111,20 @@ class Ev(object):
 
 class Ctl(Any):
     """A control made in code (Button(), TextBlock(), ...)."""
+
+
+class Box(Any):
+    """A text box or drop-down that fires its event when the code or the user changes it, as in WPF."""
+    def __init__(self, name):
+        Any.__init__(self, name)
+        object.__setattr__(self, "Text", u"")
+        object.__setattr__(self, "SelectedIndex", -1)
+
+    def __setattr__(self, k, v):
+        old = self.__dict__.get(k)
+        object.__setattr__(self, k, v)
+        if k in ("Text", "SelectedIndex") and v != old:
+            (self.TextChanged if k == "Text" else self.SelectionChanged).fire(self, None)
 
 
 class ListBox(Any):
@@ -193,6 +208,7 @@ class FakeW(object):
         self.win = NS("win", SystemParameters=NS("SP", WorkArea=Rect()))
         self.ctl = NS("ctl", Button=lambda: Ctl("Button"), TextBlock=lambda: Ctl("TextBlock"),
                       StackPanel=lambda: Ctl("StackPanel"), ListBoxItem=lambda: Ctl("ListBoxItem"),
+                      TextBox=lambda: Box("TextBox"), ComboBox=lambda: Box("ComboBox"),
                       Border=lambda: Ctl("Border"), Grid=Grid, ColumnDefinition=lambda: Ctl("Col"))
         self.media, self.anim, self.inp = NS("media"), NS("anim"), NS("inp")
         self.threading = NS("threading", DispatcherTimer=Timer)
@@ -412,6 +428,57 @@ W = FakeW(lambda w: (w.FindName("search").__setattr__("Text", u"zzz"),
 use(W)
 check("pick no match", ui.pick(u"Pick", items) is None)
 
+# form: drop-downs and text boxes that drive each other, a live note, the button off while it's wrong
+seen = []
+
+
+def change(v, key):
+    seen.append((key, dict(v)))
+    up = {"ok": bool(v["name"]), "note": u"Next: " + v["name"] if v["name"] else u"Type a name"}
+    if key == "kind":
+        up["options"] = {"size": [u"8", u"10"]}
+        up["values"] = {"size": u"10", "name": v["kind"] + u"-"}
+    return up
+
+
+FIELDS = [{"key": "kind", "label": u"Kind", "value": u"A", "options": [u"A", u"B"]},
+          {"key": "size", "label": u"Size", "value": u"2", "options": [u"1", u"2"]},
+          {"key": "name", "label": u"Name", "value": u"", "options": None},
+          {"key": "step", "label": u"Step", "value": u"1", "options": None, "beside": True}]
+
+
+def form_boxes(w):
+    return [b for line in w.FindName("fields").Children for b in line.Children if isinstance(b, Box)]
+
+
+def fill(w):
+    kind, size, name_box, step = form_boxes(w)
+    check("form starts blocked", buttons(w)[u"Go"].IsEnabled is False and w.FindName("note").Text == u"Type a name"
+          and w.FindName("note").Foreground == ut.RED)
+    kind.SelectedIndex = 1
+    check("form boxes follow", size.Items == [u"8", u"10"] and size.SelectedIndex == 1 and name_box.Text == u"B-",
+          (size.Items, size.SelectedIndex, name_box.Text))
+    check("form asks once per change", [k for k, v in seen] == ["", "kind"], [k for k, v in seen])
+    name_box.Text = u"B-7"
+    check("form note", w.FindName("note").Text == u"Next: B-7" and buttons(w)[u"Go"].IsEnabled is True
+          and w.FindName("note").Foreground == ut.BLUE)
+    step.Text = u"5"
+    click(w, u"Go")
+
+
+W = FakeW(fill)
+use(W)
+got = ui.form(u"What?", FIELDS, change, button=u"Go", focus="name")
+check("form result", got == {"kind": u"B", "size": u"10", "name": u"B-7", "step": u"5"}, (got, ui.errors))
+check("form lines", len(W.windows[-1].FindName("fields").Children) == 3)
+W = FakeW(esc)
+use(W)
+check("form Esc", ui.form(u"What?", FIELDS, change) is None)
+W = FakeW(lambda w: click(w, u"Go"))
+use(W)
+check("form can't go while wrong", ui.form(u"What?", FIELDS, change, button=u"Go") is None)
+check("form had no errors", ui.errors == [], ui.errors)
+
 # toast: closes itself; warnings stay; a new one replaces the old
 W = FakeW()
 use(W)
@@ -529,6 +596,8 @@ check("fallback choice", fb.choice(u"Q", [(u"A", u"h"), (u"B", u"")]) == u"B")
 check("fallback pick", fb.pick(u"Pick", [3, 4], label=lambda x: u"n{}".format(x)) == 4
       and FakeForms.SelectFromList.last == [u"n3", u"n4"])
 check("fallback text", fb.ask_text(u"Name") == u"typed")
+got = fb.form(u"What?", FIELDS, change)
+check("fallback form", got == {"kind": u"B", "size": u"10", "name": u"typed", "step": u"typed"}, got)
 check("fallback toast", fb.toast(u"Done", u"x") is False and ff.calls[-1] == ("toast", u"Done\nx"))
 check("fallback bar", isinstance(fb.click_bar(u"Click"), ci_ui._NoBar))
 nobar = fb.work_bar(u"Work")

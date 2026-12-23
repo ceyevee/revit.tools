@@ -34,7 +34,7 @@ extension folder (`%APPDATA%\pyRevit\Extensions\CI Tools.extension`); only `CI T
   HIDES any child it doesn't list: add every new item to its container's layout (`check_ribbon.py` enforces).
   One button per connector type, short names, Dev tools only in `Dev.pulldown`. New items need a Revit restart.
 - Icons: flat gray #3a3f45 line art + one blue #1f74c8 accent, Dev orange #e07b24; source in `assets/icons/`.
-- Every window goes through `lib/ci_ui.py` (`ui = ci_ui.UI(title)`: message, stop, choice, pick, ask_text, toast,
+- Every window goes through `lib/ci_ui.py` (`ui = ci_ui.UI(title)`: message, stop, choice, pick, ask_text, form, toast,
   click_bar, check_list). Never call forms.alert/toast/SelectFromList or print() in a button (`check_ui.py` fails
   CI; a deliberate fallback line is marked `# plain-ok`). A button that shows a toast, the bar or a check list
   sets `__persistentengine__ = True`.

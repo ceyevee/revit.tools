@@ -35,6 +35,7 @@ CI Tools is Chris's pyRevit extension for MEP Fabrication piping and plumbing. R
 - Toasts: only for errors or a connection left open (they stay until clicked), plus one summary toast at the end of a clean run. Never one toast per item: Chris found that too much.
 - Click-in-model tools: `bar = ui.click_bar(prompt)` before the PickObject loop, `bar.update(count, last)` after each item, `bar.close()` in finally. Done on the bar brings Revit's window forward and presses Esc.
 - Long jobs that keep Revit busy (more than about 10 seconds): `bar = ui.work_bar(text)`, `bar.step(text, percent)` at each stage, `bar.close()` in finally. Without it Chris couldn't tell whether the P-Trap Builder was running. It closes before the script ends, so it needs no persistent engine.
+- Several answers in one window: `ui.form(head, fields, change)` (drop-downs and text boxes with a live line below; `change(values, key)` returns options/values/note/ok, and the button is off while ok is False). Keep that logic in a pure lib module, like `ci_renumber.Setup`. Click-mode bar wording: `ui.click_bar(prompt, verb=u"numbered")`.
 - Problems at the end: `ui.check_list(head, rows, report=path)`. Rows are dicts with kind ('err'/'warn'), badge, title, detail and ids. A row click selects and zooms (ExternalEvent).
 - List search matches the row name only (search_hints=True to also search the gray line), like the Swap Valve picker.
 - A script that shows a toast, the bar or a check list sets `__persistentengine__ = True`.

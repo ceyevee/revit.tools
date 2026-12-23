@@ -42,7 +42,7 @@ class Transform(object):
 
 
 class ElementId(object):
-    def __init__(s, v): s.Value = int(v)
+    def __init__(s, v): s.Value = getattr(v, "number", None) or int(v)      # a number, or a BuiltInCategory
     def __eq__(s, o): return isinstance(o, ElementId) and o.Value == s.Value
     def __ne__(s, o): return not s.__eq__(o)
     def __hash__(s): return hash(s.Value)
@@ -51,7 +51,7 @@ ElementId.InvalidElementId = ElementId(-1)
 
 
 class Enum(object):
-    def __init__(s, name): s.name = name
+    def __init__(s, name, number=None): s.name = name; s.number = number
     def __repr__(s): return s.name
     __str__ = __repr__
 
@@ -134,9 +134,19 @@ class ConnMgr(object):
     def __init__(s, conns): s.Connectors = conns
 
 
+class CategoryType(object):
+    Model = Enum("Model"); Annotation = Enum("Annotation")
+
+
+class Category(object):
+    def __init__(s, name, cid, ctype=None):
+        s.Name = name; s.Id = ElementId(cid); s.CategoryType = ctype or CategoryType.Model
+
+
 class Param(object):
-    def __init__(s, name, st, value=None, ro=False):
-        s.Definition = type("Def", (), {"Name": name})()
+    """doc: when given, Set outside a transaction fails, as in Revit."""
+    def __init__(s, name, st, value=None, ro=False, doc=None):
+        s.Definition = type("Def", (), {"Name": name})(); s._doc = doc
         s.StorageType = st; s.v = value; s.IsReadOnly = ro
     @property
     def HasValue(s): return s.v is not None
@@ -147,6 +157,7 @@ class Param(object):
     def AsElementId(s): return s.v
     def Set(s, v):
         if s.IsReadOnly: raise Exception("read only")
+        if s._doc is not None and not s._doc._open: raise Exception("sim: Set outside a transaction")
         s.v = v; return True
 
 
@@ -164,7 +175,7 @@ class FabricationPart(object):
         s.ServiceName = full.split(":", 1)[1].strip() if ":" in full else full
         s.ServiceAbbreviation = button._service.Abbreviation
         s.ProductLongDescription = button.Name; s.Name = button.Name
-        s.Category = type("Cat", (), {"Name": "MEP Fabrication Pipework"})()
+        s.Category = Category("MEP Fabrication Pipework", -2008208)
         s.LevelId = ElementId(5)
         kind = button._kind
         s.ServiceType = KIND_TYPE[kind]
@@ -362,6 +373,43 @@ class FabricationPart(object):
         direction, on purpose: Revit's sign is not documented, so Swap Valve must measure."""
         c.Owner._rotate(c.Origin, c._z, -ang)
         return True
+
+
+def _box(s, view):
+    ends = [c.Origin for c in s._conns] or [s._o]
+    b = type("Box", (), {})()
+    b.Min = XYZ(*[min(getattr(p, k) for p in ends) for k in "XYZ"])
+    b.Max = XYZ(*[max(getattr(p, k) for p in ends) for k in "XYZ"])
+    return b
+
+
+FabricationPart.get_BoundingBox = _box
+
+
+class FamilyInstance(object):
+    """A loaded .rfa part (an outside valve, a pump, a lavatory): connectors like a fab part's, no service."""
+    def __init__(s, doc, family, category, at=None, d=1.0 / 12, length=0.5):
+        s.Id = ElementId(doc._next()); s.Name = family; s.Category = category; s.Pinned = False; s._deleted = False
+        s.Symbol = type("Symbol", (), {"FamilyName": family})()
+        s._o = at or XYZ(); s._X, s._Y, s._Z = XYZ(1, 0, 0), XYZ(0, 1, 0), XYZ(0, 0, 1)
+        s._conns = [Connector(s, 0, s._o, XYZ(-1, 0, 0), d / 2, 0),
+                    Connector(s, 1, s._o.Add(XYZ(length, 0, 0)), XYZ(1, 0, 0), d / 2, 0)]
+        s.MEPModel = type("MEPModel", (), {"ConnectorManager": ConnMgr(s._conns)})()
+        s._params = {}
+        doc._els[s.Id.Value] = s
+    @property
+    def Parameters(s): return list(s._params.values())
+    def LookupParameter(s, n): return s._params.get(n)
+    get_BoundingBox = _box
+
+
+class AssemblyInstance(object):
+    def __init__(s, doc, members):
+        s.Id = ElementId(doc._next()); s._members = [m.Id for m in members]; s.Pinned = False; s._conns = []
+        s.Category = Category("Assemblies", -2000267); s._params = {}
+        s._o, s._X, s._Y, s._Z = XYZ(), XYZ(1, 0, 0), XYZ(0, 1, 0), XYZ(0, 0, 1)
+        doc._els[s.Id.Value] = s
+    def GetMemberIds(s): return list(s._members)
 
 
 class ElementTransformUtils(object):
@@ -605,20 +653,24 @@ class FabricationConfiguration(object):
 class _Txn(object):
     def __init__(s, doc, name=""):
         s.doc = doc; s._status = TransactionStatus.Uninitialized; s._snap = None
+    _writes = False                 # only a Transaction lets you change the model
     def Start(s):
-        s._snap = s.doc._snapshot(); s._status = TransactionStatus.Started; return s._status
+        s._snap = s.doc._snapshot(); s._status = TransactionStatus.Started
+        s.doc._open += s._writes; return s._status
     def HasStarted(s): return s._status is not TransactionStatus.Uninitialized
     def HasEnded(s): return s._status in (TransactionStatus.Committed, TransactionStatus.RolledBack)
     def GetStatus(s): return s._status
     def Commit(s):
         s.doc._fire_failures()
+        s.doc._open -= s._writes
         s._status = TransactionStatus.Committed; return s._status
     def Assimilate(s): return s.Commit()
     def RollBack(s):
+        s.doc._open -= s._writes
         s.doc._restore(s._snap); s._status = TransactionStatus.RolledBack; return s._status
 
 
-class Transaction(_Txn): pass
+class Transaction(_Txn): _writes = True
 class SubTransaction(_Txn):
     def __init__(s, doc): _Txn.__init__(s, doc)
 class TransactionGroup(_Txn): pass
@@ -648,11 +700,13 @@ class _FArgs(_FPArgsBase):
 
 class Doc(object):
     def __init__(s):
-        s.Title = "SIM"; s.Application = App(); s._state = {"els": {}, "next": 1000, "tags": {}}
+        s.Title = "SIM"; s.Application = App(); s._state = {"els": {}, "next": 1000, "tags": {},
+                                                                       "looks": {}}
+        s._open = 0; s.IsWorkshared = False
         s._cfg = build_config()
         lvl = Level(); lvl.Id = ElementId(5)
         s._levels = [lvl]
-        s.ActiveView = View(ElementId(7), lvl)
+        s.ActiveView = ViewPlan(ElementId(7), lvl); s.ActiveView._doc = s
     @property
     def _els(s): return s._state["els"]
     @property
@@ -666,9 +720,10 @@ class Doc(object):
                        dict((n, p.v) for n, p in e._params.items()), (e._o, e._X, e._Y, e._Z))
         tags = dict((k, t._state()) for k, t in s._tags.items())
         return {"els": dict(s._els), "next": s._state["next"], "data": data, "tags": dict(s._tags),
-                "tagdata": tags}
+                "tagdata": tags, "looks": dict(s._state["looks"])}
     def _restore(s, snap):
-        s._state = {"els": dict(snap["els"]), "next": snap["next"], "tags": dict(snap["tags"])}
+        s._state = {"els": dict(snap["els"]), "next": snap["next"], "tags": dict(snap["tags"]),
+                    "looks": dict(snap["looks"])}
         for k, st in snap["tagdata"].items():
             s._tags[k]._set_state(st)
         for k, (pinned, conns, params, frame) in snap["data"].items():
@@ -707,6 +762,47 @@ class Doc(object):
 class View(object):
     def __init__(s, vid, lvl):
         s.Id = vid; s.GenLevel = lvl; s.Name = "Sim Plan"; s.ViewType = ViewType.FloorPlan
+        s.RightDirection, s.UpDirection = XYZ(1, 0, 0), XYZ(0, 1, 0); s._doc = None
+    # graphics of one element in this view
+    def AreGraphicsOverridesAllowed(s): return True
+    def GetElementOverrides(s, eid): return s._doc._state["looks"].get(eid.Value) or OverrideGraphicSettings()
+    def SetElementOverrides(s, eid, look):
+        if not s._doc._open: raise Exception("sim: SetElementOverrides outside a transaction")
+        s._doc._state["looks"][eid.Value] = look
+
+
+class ViewPlan(View): pass
+class ViewSection(View): pass
+class View3D(View): pass
+
+
+class Color(object):
+    def __init__(s, r, g, b): s.rgb = (r, g, b)
+
+
+class OverrideGraphicSettings(object):
+    def __init__(s): s.set = {}
+    def SetProjectionLineColor(s, c): s.set["line"] = c.rgb
+    def SetSurfaceForegroundPatternId(s, i): s.set["fill"] = i
+    def SetSurfaceForegroundPatternColor(s, c): s.set["surface"] = c.rgb
+    def SetHalftone(s, on): s.set["halftone"] = on
+    def SetSurfaceTransparency(s, n): s.set["transparency"] = n
+
+
+class FillPatternElement(object):
+    Id = ElementId(3)
+    def GetFillPattern(s): return type("FillPattern", (), {"IsSolidFill": True})()
+
+
+class CheckoutStatus(object):
+    NotOwned = Enum("NotOwned"); OwnedByOtherUser = Enum("OwnedByOtherUser")
+
+
+class WorksharingUtils(object):
+    others = set()                  # ids another user has checked out
+    @staticmethod
+    def GetCheckoutStatus(doc, eid):
+        return CheckoutStatus.OwnedByOtherUser if eid.Value in WorksharingUtils.others else CheckoutStatus.NotOwned
 
 
 class ViewType(object):
@@ -723,6 +819,9 @@ class LeaderEndCondition(object):
 
 class BuiltInCategory(object):
     OST_FabricationPipeworkTags = Enum("OST_FabricationPipeworkTags")
+    OST_PlumbingFixtures = Enum("OST_PlumbingFixtures", -2001160)
+    OST_MechanicalEquipment = Enum("OST_MechanicalEquipment", -2001140)
+    OST_PipeAccessory = Enum("OST_PipeAccessory", -2008055)
 
 
 class Reference(object):
@@ -773,8 +872,10 @@ class IndependentTag(object):
 class FilteredElementCollector(object):
     def __init__(s, doc, view_id=None): s.doc = doc; s._cat = None
     def OfClass(s, cls):
-        if cls is FabricationPart:
-            return list(s.doc._els.values())
+        if cls in (FabricationPart, FamilyInstance, AssemblyInstance):
+            return [e for e in s.doc._els.values() if isinstance(e, cls)]
+        if cls is FillPatternElement:
+            return [FillPatternElement()]
         if cls is Level:
             return list(s.doc._levels)
         if cls is IndependentTag:
@@ -782,6 +883,7 @@ class FilteredElementCollector(object):
         return []
     def OfCategory(s, cat): s._cat = cat; return s
     def WhereElementIsElementType(s): return s
+    def WhereElementIsNotElementType(s): return list(s.doc._els.values())
     def FirstElementId(s):
         return TAG_TYPE_ID if s._cat is BuiltInCategory.OST_FabricationPipeworkTags else ElementId.InvalidElementId
 

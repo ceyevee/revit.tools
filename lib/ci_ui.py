@@ -8,6 +8,7 @@
     ui.choice("2 of 7 aren't visible", [("Zoom to the 5 visible", "Stay in this view"), ...])
     ui.pick("Pick the weld end", items, hint=lambda x: ...)        # searchable list, returns the item
     ui.ask_text("Name this snapshot", default="before")
+    ui.form("What do you want to number?", fields, change)         # drop-downs and text boxes with a live preview
     ui.toast("Swapped", "Nibco T-585-70", kind="ok")              # bottom right of Revit, closes itself
     bar = ui.click_bar("Click a valve"); bar.update(3, "Nibco T-585"); bar.close()
     ui.check_list("2 items to check", rows, report=path)          # stays open; row click = select + zoom
@@ -248,6 +249,9 @@ FRAME_XAML = u"""
         <TextBox x:Name="text_box" Visibility="Collapsed" Height="38" Margin="0,12,0,0" Padding="6,0,6,0"
                  VerticalContentAlignment="Center"
                  BorderBrush="#1F74C8" BorderThickness="2"/>
+        <StackPanel x:Name="fields" Visibility="Collapsed" Margin="0,8,0,0"/>
+        <TextBlock x:Name="note" Visibility="Collapsed" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"
+                   MinHeight="42" LineHeight="21" Margin="0,12,0,0"/>
       </StackPanel>
     </Grid>
   </DockPanel>
@@ -708,6 +712,123 @@ class UI(object):
             return self._plain_text(head, body, default)
         return self._run(w, c, [u"Cancel", button], on_ok=lambda lbl: box.Text)
 
+    def form(self, msg, fields, change, body=None, button=u"Start", focus=None, kind="ask"):
+        """Several drop-downs and text boxes in one window, with a line below them that follows what is
+        typed. Returns {key: value} (all text), or None if cancelled.
+        fields: dicts with key, label, value, options (a list = drop-down, None = text box) and beside
+        (True = on the same line as the field before it).
+        change(values, key) is called when a box changes and returns what to update: options {key: list},
+        values {key: text}, note (the line below) and ok (False = red note, the button is off).
+        focus: the key of the text box to start in."""
+        head, body = ut.split_message(msg, body)
+        state = dict((f["key"], f["value"]) for f in fields)
+        try:
+            W = _wpf()
+            w, c = self._frame(head, body, kind)
+            c("fields").Visibility = W.win.Visibility.Visible
+            c("note").Visibility = W.win.Visibility.Visible
+            boxes, options, busy = {}, {}, {"on": True, "ok": False}
+
+            def show_options(key, opts):
+                options[key] = list(opts)
+                boxes[key].Items.Clear()
+                for o in options[key]:
+                    boxes[key].Items.Add(o)
+
+            def show_value(key, value):
+                state[key] = value
+                if key in options:
+                    boxes[key].SelectedIndex = options[key].index(value) if value in options[key] else -1
+                elif boxes[key].Text != (value or u""):
+                    boxes[key].Text = value or u""
+
+            def apply(key):
+                """Tells the tool what changed and shows its answer (busy: our own edits don't count)."""
+                busy["on"] = True
+                try:
+                    up = change(dict(state), key)
+                    for k, opts in (up.get("options") or {}).items():
+                        if k in boxes:
+                            show_options(k, opts)
+                            show_value(k, state.get(k))
+                    for k, value in (up.get("values") or {}).items():
+                        if k in boxes:
+                            show_value(k, value)
+                    busy["ok"] = bool(up.get("ok"))
+                    c("note").Text = up.get("note") or u""
+                except Exception as ex:
+                    self._fail("form", ex)
+                    busy["ok"] = False
+                    c("note").Text = u"Something went wrong: {}".format(ut.label_of(ex).split(u"\n")[0])
+                finally:
+                    busy["on"] = False
+                c("note").Foreground = W.brush(ut.accent(self.dev) if busy["ok"] else ut.RED)
+                for b in c("buttons").Children:
+                    if b.Content == button:
+                        b.IsEnabled = busy["ok"]
+                        b.Opacity = 1.0 if busy["ok"] else 0.4
+
+            def changed(key):
+                def go(s, e):
+                    if busy["on"]:
+                        return
+                    if key in options:
+                        i = boxes[key].SelectedIndex
+                        if not 0 <= i < len(options[key]):
+                            return
+                        state[key] = options[key][i]
+                    else:
+                        state[key] = boxes[key].Text
+                    apply(key)
+                return go
+
+            line = None
+            for n, f in enumerate(fields):
+                key, beside = f["key"], f.get("beside") and line is not None
+                if not beside:
+                    line = W.ctl.Grid()
+                    line.Margin = W.win.Thickness(0, 6, 0, 0)
+                    pair = n + 1 < len(fields) and fields[n + 1].get("beside")
+                    for width in [W.win.GridLength(104), W.win.GridLength(1, W.win.GridUnitType.Star)] + (
+                            [W.win.GridLength(58), W.win.GridLength(1, W.win.GridUnitType.Star)] if pair else []):
+                        col = W.ctl.ColumnDefinition()
+                        col.Width = width
+                        line.ColumnDefinitions.Add(col)
+                    c("fields").Children.Add(line)
+                label = W.ctl.TextBlock()
+                label.Text = f["label"]
+                label.FontSize = 14
+                label.VerticalAlignment = W.win.VerticalAlignment.Center
+                label.Margin = W.win.Thickness(16 if beside else 0, 0, 0, 0)
+                box = W.ctl.TextBox() if f.get("options") is None else W.ctl.ComboBox()
+                box.Height = 32
+                box.VerticalContentAlignment = W.win.VerticalAlignment.Center
+                box.Padding = W.win.Thickness(6, 0, 6, 0)
+                boxes[key] = box
+                W.ctl.Grid.SetColumn(label, 2 if beside else 0)
+                W.ctl.Grid.SetColumn(box, 3 if beside else 1)
+                line.Children.Add(label)
+                line.Children.Add(box)
+                if f.get("options") is not None:
+                    show_options(key, f["options"])
+                show_value(key, f["value"])
+                if f.get("options") is None:
+                    box.TextChanged += changed(key)
+                else:
+                    box.SelectionChanged += changed(key)
+
+            def ready(s, e):
+                apply("")                               # the first preview; also sets the button on or off
+                if focus in boxes:
+                    boxes[focus].Focus()
+                    if focus not in options:
+                        boxes[focus].CaretIndex = len(boxes[focus].Text)
+            w.Loaded += ready
+        except Exception as ex:
+            self._fail("form", ex)
+            return self._plain_form(head, fields, change)
+        return self._run(w, c, [u"Cancel", button], on_ok=lambda lbl: dict(state) if busy["ok"] else None)
+
     def toast(self, msg, body=None, kind="ok", seconds=None):
         """A small card at the bottom right of Revit that needs no click. Done/info close themselves after
         4 s; warnings and errors stay until clicked. A new toast replaces the one showing."""
@@ -762,11 +883,12 @@ class UI(object):
             pass
         return False
 
-    def click_bar(self, prompt):
+    def click_bar(self, prompt, verb=u"swapped"):
         """The floating bar at the top of the view during click mode. Always returns a bar; if ours
-        can't open, it's one that does nothing (Revit's status bar prompt still shows)."""
+        can't open, it's one that does nothing (Revit's status bar prompt still shows).
+        verb: what the count means, as in "3 swapped, last: ..."."""
         try:
-            return ClickBar(self, prompt)
+            return ClickBar(self, prompt, verb)
         except Exception as ex:
             self._fail("click bar", ex)
             return _NoBar()
@@ -826,6 +948,31 @@ class UI(object):
     def _plain_text(self, head, body, default):
         return _forms().ask_for_string(default=default or u"", prompt=head + (u"\n" + body if body else u""),
                                        title=self.title)
+
+    def _plain_form(self, head, fields, change):
+        """The form's boxes one after another in plain windows."""
+        state = dict((f["key"], f["value"]) for f in fields)
+        options = dict((f["key"], f["options"]) for f in fields if f.get("options") is not None)
+        for f in fields:
+            key = f["key"]
+            if key in options:
+                if len(options[key]) > 1:
+                    got = _forms().SelectFromList.show(list(options[key]), title=u"{}: {}".format(self.title, f["label"]),
+                                                       button_name=u"OK", multiselect=False)
+                else:
+                    got = options[key][0] if options[key] else None
+            else:
+                got = _forms().ask_for_string(default=state[key] or u"", prompt=f["label"], title=self.title)
+            if got is None:
+                return None
+            state[key] = got
+            up = change(dict(state), key)
+            options.update(up.get("options") or {})
+            state.update(up.get("values") or {})
+        if up.get("ok"):
+            return state
+        self._plain_alert(head, up.get("note"), [u"OK"])
+        return None
 
     def _plain_check(self, msg, rows, sub):
         try:
@@ -913,9 +1060,9 @@ class _NoBar(object):
 
 class ClickBar(object):
     """The click-mode bar. Clicking it doesn't take the focus from Revit; Done presses Esc for you."""
-    def __init__(self, ui, prompt):
+    def __init__(self, ui, prompt, verb=u"swapped"):
         W = _wpf()
-        self.ui, self.done = ui, False
+        self.ui, self.done, self.verb = ui, False, verb
         w = self.w = W.load(BAR_XAML)
         self.c = c = w.FindName
         c("bar_badge").Background = W.brush(ut.badge_color(ui.dev))
@@ -969,7 +1116,7 @@ class ClickBar(object):
             W = _wpf()
             if prompt is not None:
                 self.prompt = prompt
-            p, n, l = ut.bar_parts(self.prompt, count, last)
+            p, n, l = ut.bar_parts(self.prompt, count, last, self.verb)
             self.c("bar_prompt").Text = p
             self.c("bar_count").Text = n
             self.c("bar_count_box").Visibility = W.win.Visibility.Visible if n else W.win.Visibility.Collapsed

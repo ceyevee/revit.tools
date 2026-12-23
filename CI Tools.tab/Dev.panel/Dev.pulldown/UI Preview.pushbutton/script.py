@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 __title__ = "UI Preview"
 __persistentengine__ = True     # pyRevit: keep the engine for the toasts, the bar and the Check These window
-__doc__ = ("Shows every CI Tools window with sample text (message boxes, choice, list, text box, toasts, "
+__doc__ = ("Shows every CI Tools window with sample text (message boxes, choice, list, text box, form, toasts, "
            "the click-mode bar and the Check These list), so you can see them in Revit. "
            "Changes nothing in the model.")
 
@@ -50,6 +50,23 @@ def questions():
     text = me.ask_text(u"Name this snapshot", u"e.g. before, after threaded", default=u"before", button=u"Save")
     me.message(u"You picked", u"Choice: {}\nList: {}\nText: {}".format(got, item[0] if item else None, text),
                kind="info")
+
+
+def form():
+    def change(v, key):
+        ok = bool(v["prefix"].strip()) and v["first"].isdigit()
+        up = {"ok": ok, "note": u"Next: {}{}".format(v["prefix"], v["first"]) if ok
+              else u"Type a prefix and a whole number."}
+        if key == "service":
+            up["values"] = {"prefix": v["service"] + u"-"}
+        return up
+    got = ci_ui.UI("Renumber").form(u"What do you want to number? (sample)", [
+        {"key": "service", "label": u"Service", "value": u"DCW", "options": [u"DCW", u"DHW", u"CHWS"]},
+        {"key": "prefix", "label": u"Prefix", "value": u"DCW-", "options": None},
+        {"key": "first", "label": u"First number", "value": u"01", "options": None},
+        {"key": "step", "label": u"Step", "value": u"1", "options": None, "beside": True}], change, focus="prefix")
+    me.message(u"The form gave back", u"\n".join(u"{}: {}".format(k, got[k]) for k in sorted(got)) if got
+               else u"Nothing: it was cancelled", kind="info")
 
 
 def toasts():
@@ -126,6 +143,7 @@ def check_list():
 STEPS = [
     (u"Message boxes", u"Done, needs a look, error, info, and the Dev look", messages),
     (u"Choice, list and text", u"Option buttons, a searchable list, a text box", questions),
+    (u"Form", u"Drop-downs and text boxes with a live preview, as in Renumber", form),
     (u"Toasts", u"One that closes itself, one that stays", toasts),
     (u"Click mode", u"The bar at the top of the view; click any elements, Esc or Done ends", click_mode),
     (u"Work bar", u"What a long job shows while Revit is busy, about 4 seconds", work_bar),
