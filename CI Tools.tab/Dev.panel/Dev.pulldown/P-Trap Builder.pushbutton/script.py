@@ -25,7 +25,7 @@ import ci_ptrap as pt
 import ci_ui
 
 TITLE = "P-Trap Builder"
-BUILD = "1.3.1"
+BUILD = "1.4"
 FAMILY_NAME = u"Chrome P-Trap"
 TOL = 0.01              # inches
 ANGLE_TOL = 0.05        # degrees
@@ -43,6 +43,8 @@ extras = []             # (ok, name, detail) of what the family can do without: 
 bars = []               # the open progress bar
 LENGTH = "Adapter to Trap Center"
 ESCUTCHEON = "Escutcheon Handle"
+START = {"arm": 6.0, "back": 0.0, "swing": 0.0}     # the pose everything is drawn in
+FIXED = u"Fixed plane: "
 FACE = u"Adapter Face"
 
 
@@ -698,21 +700,25 @@ def add_parameters(doc):
         add_param(doc, n, yes, G.Geometry, True)
     for n, v in (("Tube Size", pt.SIZES[size]["od"]), ("Tube Length", tube_length),
                  ("Shortest Straight", pt.MIN_STRAIGHT), ("Bend Radius", pt.BEND_R), ("Escutcheon Depth", pt.FLANGE_T),
-                 ("Escutcheon Setback", pt.SETBACK), ("Least Setback", pt.handle_value(pt.BACK_MAX))):
+                 ("Escutcheon Setback", pt.SETBACK), ("Least Setback", pt.handle_value(pt.BACK_MAX)),
+                 ("Handle Setback", pt.HANDLE_SETBACK), ("U Centers", pt.CENTERS)):
         add_param(doc, n, S.Length, G.Constraints, False, v / 12.0)
     for n, v in (("Swing Limit", pt.SIZES[size]["limit"]), ("Square Angle", 90.0)):
         add_param(doc, n, S.Angle, G.Constraints, False, math.radians(v))
-    add_param(doc, "Large Size", yes, G.Visibility, False, 0)
+    add_param(doc, "Large Size", yes, G.Visibility, False, 1 if size == "large" else 0)
     add_param(doc, "Small Size", yes, G.Visibility, False)
     add_param(doc, "Finish", S.Reference.Material, G.Materials, False)
     for n, spec in (("Arm Used", S.Length), ("Arm Straight", S.Length), ("Escutcheon Distance", S.Length),
+                    ("Handle Along", S.Length), ("Handle Near", S.Length), ("Handle Far", S.Length),
                     ("Swing Used", S.Angle), ("Hinge Angle", S.Angle)):
         add_param(doc, n, spec, G.Data, True)
     for n, f in pt.FORMULAS:
         try:
             doc.FamilyManager.SetFormula(fam_param(doc, n), f)
         except Exception as ex:
-            raise BuildError(u"Formula for '{}' refused: {}".format(n, reason(ex)))
+            if not n.startswith("Handle "):         # without those there is still the handle on the down leg
+                raise BuildError(u"Formula for '{}' refused: {}".format(n, reason(ex)))
+            log(u"  note: formula for '{}' refused: {}".format(n, reason(ex)))
     add_tips(doc)
 
 
@@ -770,7 +776,7 @@ def slide_by_dimension(doc, view, inst, wall, at, name):
 
 
 def slide_by_plane(doc, view, inst, wall, at, name):
-    plane = new_plane(doc, view, at, (-6, 6))
+    plane = new_plane(doc, view, P(at, -6, 0), P(at, 6, 0))
     set_reference(plane, NOT_A_REFERENCE)
     label_distance(doc, view, wall.GetReference(), plane.GetReference(),
                    DB.Line.CreateBound(P(at, 4, 0), P(0, 4, 0)), name)
@@ -816,7 +822,7 @@ def add_slider(doc, sym, title, at, label, key, passed):
     for way, attach in SLIDE_WAYS:
         inst_id, before = None, planes_of(doc)
         try:
-            set_values(doc, "Back to the start", arm=6.0, back=0.0)         # each way is drawn in this pose
+            set_values(doc, "Back to the start", **START)         # each way is drawn in this pose
             with Change(doc, "Place " + title):
                 inst = place_flat(doc, sym, P(at, 0, 0), DB.XYZ.BasisX)
                 attach(doc, view, inst, wall, at, label)
@@ -889,9 +895,9 @@ def set_reference(element, want):
     return False
 
 
-def new_plane(doc, view, x, ys):
-    """A plane across the arm. Revit takes no dimension to it before the document regenerates (run 4, 1.3)."""
-    plane = doc.FamilyCreate.NewReferencePlane(P(x, ys[0], 0), P(x, ys[1], 0), DB.XYZ.BasisZ, view)
+def new_plane(doc, view, a, b):
+    """An upright plane through two points. Revit takes no dimension to it before the document regenerates (run 4, 1.3)."""
+    plane = doc.FamilyCreate.NewReferencePlane(a, b, DB.XYZ.BasisZ, view)
     doc.Regenerate()
     return plane
 
@@ -902,40 +908,83 @@ def hide_plane(plane):
         raise BuildError(u"a helper plane stays a reference")
 
 
-def end_plane(doc, view, wall, made):
-    """The trap end is measured from the adapter end's own plane."""
-    return wall
+def fixed_plane(doc, view, base, axis, at, param, what, made):
+    """A plane set off to the side, held in place by a distance that never changes, or else pinned. Distances that
+    could reach 0 are measured from it, because Revit can't label those."""
+    ends = (P(at, -1, 0), P(at, 1, 0)) if axis == "X" else (P(-1, at, 0), P(1, at, 0))
+    across = (P(0, 9, 0), P(at, 9, 0)) if axis == "X" else (P(9, 0, 0), P(9, at, 0))
 
-
-def far_plane(doc, view, wall, made):
-    """The escutcheon goes to both sides of the adapter end, and a labeled distance can't pass 0. So it is measured
-    from a plane further into the wall, held in place by a distance that never changes, or else pinned."""
     def dimension(plane):
-        label_distance(doc, view, wall.GetReference(), plane.GetReference(),
-                       DB.Line.CreateBound(P(0, 9, 0), P(pt.SETBACK, 9, 0)), "Escutcheon Setback")
+        label_distance(doc, view, base.GetReference(), plane.GetReference(), DB.Line.CreateBound(*across), param)
 
     def pin(plane):
         plane.Pinned = True
 
     for hold in (dimension, pin):        # each in its own transaction: Revit may refuse only at the end of it
         try:
-            with Change(doc, "Plane behind the escutcheon"):
-                plane = new_plane(doc, view, pt.SETBACK, (-1.0, 1.0))
+            with Change(doc, FIXED + what):
+                plane = new_plane(doc, view, *ends)
                 hold(plane)
                 hide_plane(plane)
             made.append(plane.Id)
             return plane
         except Exception as ex:
-            log(u"    plane behind the escutcheon ({}): {}".format(hold.__name__, reason(ex)))
-    raise BuildError(u"no plane to measure the escutcheon from")
+            log(u"    {} ({}): {}".format(what, hold.__name__, reason(ex)))
+    raise BuildError(u"no {}".format(what))
 
 
-# A handle shows at the middle of its reference line. The escutcheon's is on the rim, clear of the connector's grip.
-# name: (value it sets, parameter, start value, the two values it can be drawn at, line from y to y, plane it's
-#        measured from, test values). The first drawing value is past the part's limit, where nothing else is.
-HANDLES = {u"Trap handle": ("arm", LENGTH, 6.0, (12.0, 6.0), (-1.0, 1.0), end_plane, [2.0, 4.0, 14.0, 99.0, 6.0]),
-           u"Escutcheon handle": ("back", ESCUTCHEON, 0.0, (2.25, -4.0), (1.0, 2.0), far_plane,
-                                  [-4.0, 1.0, 2.25, -0.5, 0.0])}
+def end_plane(doc, view, wall, made):
+    """The down leg is measured from the adapter end's own plane."""
+    return wall
+
+
+def far_plane(doc, view, wall, made):
+    """The escutcheon goes to both sides of the adapter end, so it is measured from further into the wall."""
+    return fixed_plane(doc, view, wall, "X", pt.SETBACK, "Escutcheon Setback", u"plane behind the escutcheon", made)
+
+
+def inlet_plane(doc, view, wall, made):
+    """The drain inlet is measured from a plane that moves with the swing, as far from the adapter end as the inlet is
+    from the down leg. So the distance to the handle is still Adapter to Trap Center, typed or dragged."""
+    far = fixed_plane(doc, view, wall, "X", pt.HANDLE_SETBACK, "Handle Setback", u"plane behind the adapter", made)
+    with Change(doc, "Plane that follows the swing"):
+        plane = new_plane(doc, view, P(-pt.CENTERS, -1, 0), P(-pt.CENTERS, 1, 0))
+        label_distance(doc, view, far.GetReference(), plane.GetReference(),
+                       DB.Line.CreateBound(P(pt.HANDLE_SETBACK, 11, 0), P(-pt.CENTERS, 11, 0)), "Handle Along")
+        hide_plane(plane)
+    made.append(plane.Id)
+    return plane
+
+
+def side_planes(doc, view, x, made):
+    """Two planes that keep the ends of the drain handle's line beside the inlet as it swings sideways."""
+    side = fixed_plane(doc, view, plane_of(doc, "Y"), "Y", pt.HANDLE_SETBACK, "Handle Setback",
+                       u"plane beside the trap", made)
+    out = []
+    for y, param, at in zip(pt.HANDLE_YS, ("Handle Near", "Handle Far"), (3, 5)):
+        with Change(doc, "Plane beside the inlet"):
+            plane = new_plane(doc, view, P(x - 1, y, 0), P(x + 1, y, 0))
+            label_distance(doc, view, side.GetReference(), plane.GetReference(),
+                           DB.Line.CreateBound(P(x + at, pt.HANDLE_SETBACK, 0), P(x + at, y, 0)), param)
+            hide_plane(plane)
+        made.append(plane.Id)
+        out.append(plane)
+    return out
+
+
+# A handle shows at the middle of its reference line. The escutcheon's is on the rim and the drain's beside the nut,
+# clear of the connectors' grips.
+# name: (value it sets, parameter, the two values it can be drawn at, line from y to y, plane it's measured from,
+#        test poses, one after the other). The first drawing value is past the part's limit, where nothing else is.
+DRAIN, LEG, SHELL = u"Drain handle", u"Down leg handle", u"Escutcheon handle"
+ARM_POSES = [{"arm": v} for v in (2.0, 4.0, 14.0, 99.0, 6.0)]
+HANDLES = {DRAIN: ("arm", LENGTH, (12.0, 6.0), pt.HANDLE_YS, inlet_plane, ARM_POSES + [{"swing": v} for v in (
+               45.0, 90.0, 145.0, 170.0, -90.0, -145.0)] + [
+               {"arm": 1.0}, {"swing": 145.0}, {"arm": 2.9, "swing": 30.0}, {"arm": 1.0, "swing": -145.0},
+               {"arm": 14.0}, {"swing": 0.0}, {"arm": 6.0}]),
+           LEG: ("arm", LENGTH, (12.0, 6.0), (-1.0, 1.0), end_plane, ARM_POSES),
+           SHELL: ("back", ESCUTCHEON, (2.25, -4.0), (1.0, 2.0), far_plane, [
+               {"back": v} for v in (-4.0, 1.0, 2.25, -0.5, 0.0)])}
 
 # Revit quietly ties a new line to whatever it is drawn on. Drawn on the elbow it can't leave the elbow, which stops
 # at its limits (run 4, 1.3). On a labeled plane it goes along with that plane (worked in 1.2).
@@ -945,55 +994,64 @@ HANDLE_WAYS = [(u"on its own plane, drawn clear of the trap", True, 0),
                (u"on its own plane, drawn on the trap", True, 1)]
 
 
-def line_x(key, value):
-    return -value if key == "arm" else value
+def handle_ends(name, follows, size, arm, back, swing):
+    """Where both ends of a handle's line belong. follows: the line goes sideways with the inlet."""
+    ys = HANDLES[name][3]
+    if name == SHELL:
+        return [(back, y, 0.0) for y in ys]
+    if name == LEG:
+        return [(-arm, y, 0.0) for y in ys]
+    turn = math.radians(180.0 + pt.swing_used(swing, size))
+    aside = pt.CENTERS * math.sin(turn) if follows else 0.0
+    return [(pt.CENTERS * math.cos(turn) - arm, y + aside, 0.0) for y in ys]
 
 
-def handle_error(doc, handle, **pose):
-    """None when the handle is where its value puts it and moved straight, or what's wrong."""
-    line_id, name, _ = handle
-    key, _, start, _, ys = HANDLES[name][:5]
-    value = pose.get(key, start)
+def handle_error(doc, handle, size=pt.TYPES[0][1], **pose):
+    """None when the handle is where the values put it and moved straight, or what's wrong."""
+    line_id, name, _, follows = handle
+    full = dict(START, **pose)
     curve = doc.GetElement(line_id).GeometryCurve
-    for i, y in enumerate(ys):
-        got, want = inch(curve.GetEndPoint(i)), (line_x(key, value), y, 0.0)
+    for i, want in enumerate(handle_ends(name, follows, size, **full)):
+        got = inch(curve.GetEndPoint(i))
         if gap(got, want) > TOL:
-            return u"{} {}: the {} is at {}, expected {}".format(key, value, name.lower(), show(got), show(want))
+            return u"arm {arm}, swing {swing}, back {back}: the {0} is at {1}, expected {2}".format(
+                name.lower(), show(got), show(want), **full)
     return None
 
 
 def move_handle(doc, handle):
     """Moves the handle through its range and back. Raises BuildError when it isn't where it should be."""
-    key, values = HANDLES[handle[1]][0], HANDLES[handle[1]][-1]
-    before = len(warnings)
-    for v in values:
-        set_values(doc, "Move the handle to {} {}".format(key, v), **{key: v})
-        bad = handle_error(doc, handle, **{key: v})
+    before, pose = len(warnings), {}
+    for change in HANDLES[handle[1]][-1]:
+        pose.update(change)
+        set_values(doc, "Move the handle to {}".format(", ".join("{} {}".format(*c) for c in sorted(change.items()))), **change)
+        bad = handle_error(doc, handle, **pose)
         if bad:
             raise BuildError(bad)
     if len(warnings) > before:
         raise BuildError(warnings[before][1])
 
 
-def draw_handle(doc, name, own_plane, spot, wall_id, made):
+def draw_handle(doc, name, follows, own_plane, spot, wall_id, made):
     """One way to build a handle. Puts the id of everything it draws in made, the line's first.
     Returns whether the line's reference setting is confirmed."""
-    key, label, _, spots, ys, datum = HANDLES[name][:6]
-    view, value, before = plan_view(doc), spots[spot], len(warnings)
-    x, helpers = line_x(key, value), []
+    key, label, spots, ys, datum = HANDLES[name][:5]
+    view, before, helpers = plan_view(doc), len(warnings), []
+    x = handle_ends(name, follows, pt.TYPES[0][1], **dict(START, **{key: spots[spot]}))[0][0]
 
     def measure(ref, at):
         label_distance(doc, view, base.GetReference(), ref,
                        DB.Line.CreateBound(P(x, at, 0), P(12.0 * base.GetPlane().Origin.X, at, 0)), label)
 
     try:
-        set_values(doc, "Back to the start", arm=6.0, back=0.0)
-        set_values(doc, "Pose to draw the handle in", **{key: value})
+        set_values(doc, "Back to the start", **START)
+        set_values(doc, "Pose to draw the handle in", **{key: spots[spot]})
         base = datum(doc, view, doc.GetElement(wall_id), helpers)
+        sides = side_planes(doc, view, x, helpers) if follows else []
         plane = None
         if own_plane:
             with Change(doc, "Add the handle's plane"):
-                plane = new_plane(doc, view, x, ys)
+                plane = new_plane(doc, view, P(x, ys[0], 0), P(x, ys[1], 0))
                 helpers.append(plane.Id)
                 measure(plane.GetReference(), 5)
         with Change(doc, "Add the handle"):
@@ -1003,15 +1061,19 @@ def draw_handle(doc, name, own_plane, spot, wall_id, made):
             made.append(line.Id)
             doc.Regenerate()
             measure(line.GeometryCurve.Reference, 7)
+            for i, side in enumerate(sides):
+                if not lock(doc, view, line.GeometryCurve.GetEndPointReference(i), side.GetReference(),
+                            u"end {} of the handle".format(i + 1)):
+                    raise BuildError(u"the handle's end can't be locked to its plane")
             took = set_reference(line, WEAK)
-        handle = (made[0], name, helpers)
+        handle = (made[0], name, helpers, follows)
         move_handle(doc, handle)
         if plane is not None:            # last: Revit is known to tie the line to a plane that is still a reference
             with Change(doc, "Hide the handle's plane"):
                 hide_plane(plane)
             move_handle(doc, handle)
         for step, text in warnings[before:]:
-            if not step.startswith("Plane behind"):          # that one has a second way
+            if not step.startswith(FIXED):                   # those have a second way
                 raise BuildError(text)
         return took
     finally:
@@ -1022,29 +1084,32 @@ def add_handle(doc, name, wall_id):
     """A reference line on the value, which Revit turns into a stretch handle in a project. Not a plane: that handle
     sits in the middle of the whole trap and drags all of it (Chris, 1.2). The part doesn't hang on the line: it
     follows the limited value, so a handle dragged too far leaves the part at its limit.
-    Returns (line id, name, ids of its helper planes), or None."""
+    Returns (line id, name, ids of its helper planes, whether it follows the inlet sideways), or None."""
     log(u"  {}".format(name))
     why = u""
-    for way, own_plane, spot in HANDLE_WAYS:
-        made = []
-        try:
-            took = draw_handle(doc, name, own_plane, spot, wall_id, made)
-            set_values(doc, "Back to the start", arm=6.0, back=0.0)
-            extra(True, u"{} moves with its value".format(name),
-                  way + (u"" if took else u", reference setting not confirmed"))
-            return made[0], name, made[1:]
-        except Exception as ex:
-            why = reason(ex)
-            log(u"    {}: didn't work: {}".format(way, why))
-            log_lines()
-            drop_handles(doc, [(None, name, made)])
+    for follows in ((True, False) if name == DRAIN else (False,)):
+        for way, own_plane, spot in HANDLE_WAYS:
+            made = []
+            try:
+                took = draw_handle(doc, name, follows, own_plane, spot, wall_id, made)
+                set_values(doc, "Back to the start", **START)
+                extra(True, u"{} moves with its value".format(name),
+                      way + (u"" if took else u", reference setting not confirmed"))
+                if name == DRAIN:
+                    extra(follows, u"{} follows the swing".format(name))
+                return made[0], name, made[1:], follows
+            except Exception as ex:
+                why = reason(ex)
+                log(u"    {}{}: didn't work: {}".format(way, u", follows the swing" if follows else u"", why))
+                log_lines()
+                drop_handles(doc, [(None, name, made, follows)])
     extra(False, name, u"no way worked, last: {}".format(why))
     return None
 
 
 def drop_handles(doc, handles):
     """Takes handles out. A plane that can't be deleted is at least hidden, so it gets no handle in a project."""
-    for line_id, _, helpers in handles:
+    for line_id, _, helpers, _ in handles:
         for i in [line_id] + list(helpers):
             try:
                 remove(doc, [i])
@@ -1057,14 +1122,16 @@ def drop_handles(doc, handles):
                 except Exception as ex2:
                     extra(False, u"Clean up after a handle", reason(ex2))
     try:
-        set_values(doc, "Back to the start", arm=6.0, back=0.0)
+        set_values(doc, "Back to the start", **START)
     except Exception as ex:
         log(u"    can't go back to the start: {}".format(reason(ex)))
 
 
 def add_handles(doc, wall_id):
     log(u"Drag handles")
-    return [h for h in (add_handle(doc, n, wall_id) for n in (u"Trap handle", u"Escutcheon handle")) if h is not None]
+    # without one at the drain, the one on the down leg that worked in 1.3.1
+    arm = add_handle(doc, DRAIN, wall_id) or add_handle(doc, LEG, wall_id)
+    return [h for h in (arm, add_handle(doc, SHELL, wall_id)) if h is not None]
 
 
 def fix_adapter_end(doc, wall_id, elbow_id, shell_id, outlet_id, handles):
@@ -1082,7 +1149,7 @@ def fix_adapter_end(doc, wall_id, elbow_id, shell_id, outlet_id, handles):
                     if doc.GetElement(i) is not None:
                         doc.Delete(i)
                 doc.GetElement(wall_id).get_Parameter(DB.BuiltInParameter.ELEM_REFERENCE_NAME).Set(old)
-            set_values(doc, "Back to the start", arm=6.0, back=0.0)
+            set_values(doc, "Back to the start", **START)
         except Exception as ex:
             log(u"    can't put it back: {}".format(reason(ex)))
 
@@ -1099,7 +1166,7 @@ def fix_adapter_end(doc, wall_id, elbow_id, shell_id, outlet_id, handles):
             set_reference(face, WEAK)
             made.append(face.Id)
         changed = True
-        set_values(doc, "Back to the start", arm=6.0, back=0.0)
+        set_values(doc, "Back to the start", **START)
         bad = slide_error(doc, elbow_id, "arm") or slide_error(doc, shell_id, "back")
         for h in handles:
             bad = bad or handle_error(doc, h)
@@ -1235,7 +1302,6 @@ def add_carrier(doc, template, want):
     with Change(doc, "Drain carrier"):
         size = (DB.SpecTypeId.Length, DB.GroupTypeId.Constraints)
         add_param(doc, "Carrier Offset", size[0], size[1], False, away / 12.0)
-        add_param(doc, "U Centers", size[0], size[1], False, pt.CENTERS / 12.0)
         for n, f in pt.CARRIER_FORMULAS:
             add_param(doc, n, size[0], size[1], True)
             doc.FamilyManager.SetFormula(fam_param(doc, n), f)
@@ -1265,7 +1331,7 @@ def add_connectors(doc, template, seat, elbow_id):
     outlet = try_connector(doc, into_wall, "outlet", (0, 0, 0), DB.XYZ.BasisX)
     if not check(outlet is not None, u"Outlet connector placed"):
         blocked.append(u"outlet connector")
-    want = pt.expected("small", pt.TYPES[0][2], 6.0, 0.0)["inlet"]
+    want = pt.expected(pt.TYPES[0][1], pt.TYPES[0][2], 6.0, 0.0)["inlet"]
     way = u"on the inlet nut"
     inlet = on_nested(doc, doc.GetElement(elbow_id), want)
     if inlet is None:
@@ -1352,7 +1418,7 @@ def flex_family(doc, ids, elbow_id, shell_id, handles):
                         off = shell_error(doc.GetElement(shell_id), pt.back_used(back))
                         err = u"{}: {}".format(label, off) if off else None
                 for h in handles:        # the handle goes where it's dragged, also past the limits
-                    off = handle_error(doc, h, arm=arm, back=back)
+                    off = handle_error(doc, h, size, arm=arm, back=back, swing=swing)
                     if err is None and off:
                         err = u"{}: {}".format(label, off)
                 if err is None and o is not None and gap(inch(o.Origin), (0, 0, 0)) > TOL:
@@ -1395,18 +1461,24 @@ def shell_error(inst, back):
         u", ".join(u"{:.3f}".format(e[0]) for e in ends) or u"none", back, back - pt.FLANGE_T)
 
 
-def flex_test(doc, ids, elbow_id, shell_id, handles, put_back):
-    """The flex test, once more without the drag handles when it fails with them. Returns the handles kept."""
+def flex_test(doc, wall_id, ids, elbow_id, shell_id, handles, put_back):
+    """The flex test. When it fails with drag handles, once more with the drain's swapped for the one on the down leg,
+    then without any. Returns the handles kept."""
     got = flex_family(doc, ids, elbow_id, shell_id, handles)
-    if handles and not all(ok for ok, _, _ in got):
+    while handles and not all(ok for ok, _, _ in got):
         for ok, name, detail in got:
             if not ok:
                 log(u"  with the drag handles: {}: {}".format(name, detail))
-        extra(False, u"Drag handles", u"the flex test failed with them, so they were taken out")
         if put_back is not None:
             put_back()
         drop_handles(doc, handles)
-        handles = []
+        if DRAIN in [h[1] for h in handles]:
+            extra(False, DRAIN, u"the flex test failed with it, so the one on the down leg takes over")
+            handles = [h for h in (add_handle(doc, LEG, wall_id), add_handle(doc, SHELL, wall_id)) if h is not None]
+            put_back = fix_adapter_end(doc, wall_id, elbow_id, shell_id, ids[0], handles) if handles else None
+        else:
+            extra(False, u"Drag handles", u"the flex test failed with them, so they were taken out")
+            handles = []
         got = flex_family(doc, ids, elbow_id, shell_id, handles)
     for ok, name, detail in got:
         check(ok, name, detail)
@@ -1423,6 +1495,17 @@ def connectors_of(inst):
     return list(model.ConnectorManager.Connectors), u""
 
 
+def log_default_type(project, fam):
+    """The type a new project places first, for the report only."""
+    try:
+        tid = project.GetDefaultFamilyTypeId(fam.FamilyCategory.Id)
+        sym = project.GetElement(tid)
+        log(u"    places first: {}".format(
+            sym.get_Parameter(DB.BuiltInParameter.SYMBOL_NAME_PARAM).AsString() if sym is not None else u"not set"))
+    except Exception as ex:
+        log(u"    places first: can't tell ({})".format(reason(ex)))
+
+
 def test_in_project(doc, label, handles):
     """Loads the family into a new empty project and places every type in three poses side by side."""
     log(u"Project test: {}".format(label))
@@ -1434,6 +1517,7 @@ def test_in_project(doc, label, handles):
           unicode(fam.FamilyPlacementType))
     symbols = dict((project.GetElement(i).get_Parameter(DB.BuiltInParameter.SYMBOL_NAME_PARAM).AsString(),
                     project.GetElement(i)) for i in fam.GetFamilySymbolIds())
+    log_default_type(project, fam)
     levels = sorted(DB.FilteredElementCollector(project).OfClass(DB.Level), key=lambda v: abs(v.Elevation))
     placed = []
     with Change(project, "Place traps"):
@@ -1560,7 +1644,7 @@ def run():
     handles = add_handles(doc, wall_id)
     put_back = fix_adapter_end(doc, wall_id, elbow_id, shell_id, ids[0], handles) if handles else None
     add_types(doc)
-    handles = stage(u"Flex test", flex_test, doc, ids, elbow_id, shell_id, handles, put_back) or []
+    handles = stage(u"Flex test", flex_test, doc, wall_id, ids, elbow_id, shell_id, handles, put_back) or []
     path = None
     if blocked:
         log(u"Not saved for use: {} didn't work".format(u", ".join(blocked)))
@@ -1649,7 +1733,7 @@ if good:
     if missing:
         body += u"\nStill missing: {}. Send Claude the report.".format(u", ".join(missing))
     else:
-        body += u"\nSelect a placed trap and check that the trap end and the escutcheon can be dragged, in plan and in 3D."
+        body += u"\nSelect a placed trap and check that the drain end and the escutcheon can be dragged, in plan and in 3D."
 elif error:
     head, body = u"The P-trap build stopped", u"{}\nSend Claude the report.".format(error)
 else:
