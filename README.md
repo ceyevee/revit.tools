@@ -15,6 +15,7 @@ pyRevit tools for MEP Fabrication piping and plumbing in Revit 2023 and newer.
 | Dev (pulldown) | Inventory | Read-only report of loaded fabrication services and the parts in the model. |
 | Dev (pulldown) | Snapshot | Writes the selected parts and their connections to Documents\CI Tools Snapshots, to compare before and after a manual change. |
 | Dev (pulldown) | P-Trap Builder | Builds the rotating chrome P-trap family (.rfa), tests it and writes a report. |
+| Dev (pulldown) | Disposal Builder | Builds the Badger 5 garbage disposal family (.rfa) with Stainless Sink and P Trap check boxes, tests it and writes a report. |
 | Dev (pulldown) | UI Preview | Shows every CI Tools window with sample text; changes nothing in the model. |
 
 Retired buttons are kept in [archive/](archive/README.md), which pyRevit doesn't load.
