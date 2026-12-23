@@ -70,6 +70,7 @@ step "CI Tools windows + fake Win32 focus [CPython]" python3 checks/sim/test_ui.
 step "Connector buttons: Grooved, Weld [CPython]" python3 checks/sim/test_endconn.py
 step "Renumber: logic and simulated runs [CPython]" python3 checks/sim/test_renumber.py
 step "P-Trap Builder: numbers and family stand-in [CPython]" python3 checks/sim/test_ptrap.py
+step "Disposal Builder: numbers and family stand-in [CPython]" python3 checks/sim/test_disposal.py
 step "Simulated Swap Valve Test [CPython]" sim cpython "$QUICK" "$QUICK" "$FULL"
 if [ $quick = 0 ]; then
     step "Valve picker logic [IronPython]" $pycheck run checks/sim/test_picker.py
@@ -78,7 +79,9 @@ if [ $quick = 0 ]; then
     step "Connector buttons: Grooved, Weld [IronPython]" $pycheck run checks/sim/test_endconn.py
     step "Renumber: logic and simulated runs [IronPython]" $pycheck run checks/sim/test_renumber.py
     step "P-Trap Builder: numbers and family stand-in [IronPython]" $pycheck run checks/sim/test_ptrap.py
+    step "Disposal Builder: numbers and family stand-in [IronPython]" $pycheck run checks/sim/test_disposal.py
     for part in 1/2 2/2; do
+        step "Disposal Builder: a fault at every stage, part $part [CPython]" python3 checks/sim/test_disposal.py --faults=$part
         step "P-Trap Builder: a fault at every stage, part $part [CPython]" python3 checks/sim/test_ptrap.py --faults=$part
     done
     step "Simulated Swap Valve Test, quick x2 [IronPython]" sim ironpython "$QUICK" "$QUICK"
