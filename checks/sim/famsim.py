@@ -15,7 +15,7 @@ FAULT = {"n": 0, "at": None}      # makes the at-th change to any document throw
 BROKEN = set()          # any of: faces, built, align, lineardim, symbolfaces, connectors, diameter, drift, facehost, partangle,
                         # linesketch, flip, angular, levelhost, levelsketch, point, deep, edges, nosolid, viewonly, downonly,
                         # norefs, stuckdim, projects, isref, oddrefs, linehandle, stuckhandle, tips, unseen, originref, nolineref, blanktext, handlejam,
-                        # planedim, setbackcommit, keepplanes, endlock, drainjam, trig
+                        # planedim, setbackcommit, keepplanes, endlock, drainjam, trig, rimplane, nopurge, purgejam, stubborn, loosechrome
 MIN_CURVE = 0.00256
 EPS = 1e-6
 
@@ -91,11 +91,14 @@ class Curve(object):
 
     def GetEndPoint(self, i):
         w, vals = self.owner, self.owner.doc.values()
+        near_plane, off = w.auto.get(i, (None, 0))
         d = (self.a, self.b)[i] - w.start
         p = moved(w.start, w.dims if "stuckhandle" not in BROKEN else {}, vals) + d
         for plane in w.ends.get(i, ()):       # an end locked to a plane goes along with it
             if abs(plane.Normal.Y) > 0.5:
-                p = XYZ(p.X, plane.at(vals).Y, p.Z)
+                return XYZ(p.X, plane.at(vals).Y, p.Z)
+        if near_plane is not None and near_plane.Id.Value in w.doc.els:
+            return XYZ(p.X, near_plane.at(vals).Y + off, p.Z)
         return p
 
 
@@ -349,7 +352,8 @@ class FamilyManager(object):
         need("handlejam" not in BROKEN or self.doc.closed or p.name != "Escutcheon Handle" or abs(v - 0.25) < 0.01 or not [
             e for e in self.doc.of(ModelCurve) if e.dims and self._cur.Name.startswith("1-1/2")], "Constraints are not satisfied")
         need("drainjam" not in BROKEN or p.name != "Trap Swing" or abs(v) < 2 or not self._cur.Name.startswith("1-1/2") or not [
-            e for e in self.doc.of(ModelCurve) if e.ends], "Constraints are not satisfied")
+            e for e in self.doc.of(ModelCurve) for ps in e.ends.values() for q in ps
+            if "Handle Near" in [d[2] for d in q.dims.values()]], "Constraints are not satisfied")
         self._cur.vals[p.name] = v
 
     def SetFormula(self, p, text):
@@ -525,6 +529,11 @@ class Material(Element):
         return Material(doc).Id
 
 
+class Leftover(Element):
+    """What a template brings along that nothing uses. inside: what is only used by this one."""
+    inside = None
+
+
 class Face(object):
     pass
 
@@ -641,7 +650,7 @@ class ModelCurve(Element):
         Element.__init__(self, doc)
         self.curve, self.is_ref, self.label = curve, False, None
         self.dims, self.refkind, self.origin, self.ends = {}, 1, False, {}
-        self.start = curve.a
+        self.start, self.auto = curve.a, {}
 
     ref_texts, tied = LINE_REFERENCE, None
 
@@ -926,9 +935,16 @@ class Create(object):
             on = [p for p in self.doc.of(ReferencePlane) if abs(p.Normal.X) > 0.5 and abs(p.now().X - curve.a.X) < 1e-5]
             on = on or [i for i in self.doc.of(FamilyInstance) if abs(i.GetTransform().Origin.X - curve.a.X) < 1e-5]
             c.tied = on[0] if on else None
+            # an end nothing holds keeps its distance to the nearest plane, also when that plane moves (run 6, 1.4)
+            for i, end in enumerate((curve.a, curve.b)):
+                planes = sorted((abs(end.Y - p.now().Y), p.Id.Value, p) for p in self.doc.of(ReferencePlane)
+                                if abs(p.Normal.Y) > 0.5)
+                if planes:
+                    c.auto[i] = (planes[0][2], end.Y - planes[0][2].now().Y)
         return c
 
     def NewReferencePlane(self, a, b, cut, view):
+        need("rimplane" not in BROKEN or a.X == b.X or min(abs(a.Y * 12 - y) for y in (0.9, 2.1)) > EPS, "no plane")
         p = ReferencePlane(self.doc, *((XYZ.BasisX, XYZ(a.X, 0, 0)) if a.X == b.X else (XYZ.BasisY, XYZ(0, a.Y, 0))))
         p.born = self.doc.regens
         return p
@@ -964,6 +980,8 @@ class Create(object):
     def NewAlignment(self, view, a, b):
         self.doc.edit()
         need("align" not in BROKEN, "The references are not geometrically aligned")
+        if b.kind == "end":
+            a, b = b, a
         if a.kind == "line" and b.kind == "inst":
             b.owner.follow = a.owner
         elif a.kind == "end" and b.kind == "plane":
@@ -1008,6 +1026,9 @@ class Document(object):
             for n in (XYZ.BasisX, XYZ.BasisY):
                 rp = ReferencePlane(self, n, XYZ.Zero)
                 rp.refkind, rp.origin = (1 if n.X else 4), True
+            for _ in range(3):
+                outer, inner = Leftover(self), Leftover(self)
+                outer.inside = inner
         self.level, self.busy = lv, False
 
     def __eq__(self, other):         # Revit's Document.Equals throws once the document is closed (run 1, 2026-12-22)
@@ -1019,6 +1040,23 @@ class Document(object):
 
     def __hash__(self):
         return id(self)
+
+    @property
+    def IsFamilyDocument(self):
+        return self.family
+
+    @property
+    def GetUnusedElements(self):
+        if "nopurge" in BROKEN:
+            raise AttributeError("GetUnusedElements")        # before Revit 2024
+        return self._unused
+
+    def _unused(self, categories):
+        need("purgejam" not in BROKEN, "can't look for unused elements")
+        need(not categories, "all categories: an empty set")
+        left = self.of(Leftover)
+        out = [e for e in left if e.Id.Value not in [x.inside.Id.Value for x in left if x.inside]]
+        return [e.Id for e in out + (self.of(Material) if "loosechrome" in BROKEN else [])]
 
     def edit(self):
         FAULT["n"] += 1
@@ -1035,6 +1073,8 @@ class Document(object):
     def Delete(self, eid):
         self.edit()
         need("keepplanes" not in BROKEN or not isinstance(self.els[eid.Value], ReferencePlane), "can't be deleted")
+        if "stubborn" in BROKEN and isinstance(self.els[eid.Value], Leftover) and not self.els[eid.Value].inside:
+            FAILURES.append(Message(u"can't be deleted", FailureSeverity.Error))
         gone = self.els.pop(eid.Value)
         for e in self.els.values():          # the distances measured from it, and what was locked to it, go too
             for axis in [k for k, d in getattr(e, "dims", {}).items() if d[0] is gone]:

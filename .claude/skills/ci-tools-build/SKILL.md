@@ -24,6 +24,8 @@ CI Tools is Chris's pyRevit extension for MEP Fabrication piping and plumbing. R
 - Make the tool fast to use: click-in-model beats pick lists; Shift+click (`__shiftclick__`) for a power-user shortcut; Ctrl+click is `__forceddebugmode__`.
 - Undo: TransactionGroup + Assimilate = one undo step; SubTransaction to try and roll back. Use plain `DB.Transaction` in a small context manager instead of `revit.Transaction`, which logs errors to the output window.
 - Only copy parameters starting with "PMI" when replacing parts.
+- Every new family gets Purge Unused IN THE FAMILY EDITOR before it is saved or loaded (Chris, 2026-12-23): `ci_family.purge_unused(doc, Change, keep)` on each nested family document and on the finished one, before its self-test so the tested family is the saved one. Test that nothing unused is left. Revit 2023 has no call for it: tell him to run Manage > Purge Unused in the family.
+- In a family, lock both ends of every reference line or give them a plane that never moves: Revit ties a loose end to the nearest plane, also when that plane moves (P-trap 1.4).
 - Reports: no file on a clean run. Save a report to `Documents\CI Tools Snapshots` only when something fails or is skipped, and name it in the final message.
 - Give test hooks (`__ci_test__` dict) to anything with prompts, so the test button and the simulator can drive it.
 
