@@ -108,7 +108,10 @@ check("swing 90", close(e["inlet"][0], -6.0) and close(e["inlet"][1], -3.1))
 check("shortest arm", close(pt.arm_used(0, 7.5), 2.1125))
 used = " ".join(f for n, f in pt.FORMULAS)
 check("tips are for real parameters", all(n in used or n in [f[0] for f in pt.FORMULAS] for n in pt.TIPS))
-check("types", [t[2] for t in pt.TYPES] == [7.5, 9.5, 10.0, 8.125, 11.125, 15.0])
+check("types, 1-1/2 first", [t[1:] for t in pt.TYPES] == [
+    ("large", 8.125), ("large", 11.125), ("large", 15.0), ("small", 7.5), ("small", 9.5), ("small", 10.0)])
+check("drain handle clears the inlet nut", sum(pt.HANDLE_YS) / 2 - pt.nut_radii("large")["outer"] > 0.1
+      and min(pt.HANDLE_SETBACK * k - pt.CENTERS for k in (0.7, 0.9, 1.0)) > 0.5)
 
 
 # 2. the button
@@ -210,7 +213,7 @@ def finish():
 report = expect_ok("everything works", (), u"hosted on the line, plane 1", full=True)
 if "--show" in sys.argv:
     print(report)
-check("all extras work", u"5 of 5 extras work" in report and u"MISSING" not in report, report)
+check("all extras work", u"6 of 6 extras work" in report and u"MISSING" not in report, report)
 steps = [p for p, t in bar_state[1]]
 check("progress only goes up", len(steps) > 30 and steps == sorted(steps) and steps[-1] < 100, steps)
 expect_ok("no face references", ("faces",), u"built reference (up)")
@@ -238,31 +241,51 @@ def expect_missing(name, broken, what, count):
     check(name + " is said at the end", u"Still missing" in shown[-1][2] and what.split(":")[0] in shown[-1][2], shown[-1])
 
 
-expect_missing("no handles", ("linehandle",), u"Trap handle", 0)
+expect_missing("no handles", ("linehandle",), u"Down leg handle", 0)
 END = u"Adapter end set to Not a Reference"
 expect_missing("plane settings can't be changed", ("isref",), u"Escutcheon handle", 3)
-expect_missing("adapter end keeps its handle", ("originref",), END, 4)
-expect_missing("project doesn't see the handles", ("unseen",), u"Generic Model: the project sees both handles", 3)
-expect_missing("handles don't move", ("stuckhandle",), u"Trap handle", 0)
+expect_missing("adapter end keeps its handle", ("originref",), END, 5)
+expect_missing("project doesn't see the handles", ("unseen",), u"Generic Model: the project sees both handles", 4)
+expect_missing("handles don't move", ("stuckhandle",), u"Down leg handle", 0)
 expect_missing("settings can't be read", ("blanktext",), END, 3)
-expect_missing("handles break the flex test", ("handlejam",), u"Drag handles: the flex test failed with them", 3)
+expect_missing("handles break the flex test", ("handlejam",), u"Drag handles: the flex test failed with them", 5)
+# without planes to follow, the drain handle can't be built: the one on the down leg from 1.3.1 takes over
 text = expect_ok("no dimension between planes", ("planedim",), u"plane behind the escutcheon (dimension)")
-check("handles on a line alone", text.count(u"moves with its value: line alone") == 2 and u"5 of 5 extras" in text, text)
+check("down leg handle as a backup", u"MISSING Drain handle" in text and u"OK Down leg handle moves" in text
+      and text.count(u"moves with its value: line alone") == 2 and u"5 of 6 extras" in text, text)
+# Revit won't lock the line's ends: the handle stays in line with the inlet but doesn't go sideways
+text = expect_ok("drain handle fails the flex test", ("drainjam",), u"so the one on the down leg takes over")
+check("both handles are left", u"OK Down leg handle" in text and u"OK Generic Model: the project sees both handles" in text
+      and u"Still missing: Drain handle" in shown[-1][2], text)
+text = expect_ok("no sine in formulas", ("trig",), u"OK Down leg handle moves")
+expect_missing("ends can't be locked", ("endlock",), u"Drain handle follows the swing", 5)
 # run 4 (1.3): Revit ties a line to the part it is drawn on, and takes no dimension to a plane that is brand new
 text = click(full=True)[2]
 check("both handles the first way", text.count(u"moves with its value: on its own plane, drawn clear") == 2
       and u"didn't work" not in text, text)
 text = expect_ok("setback refused at the commit", ("setbackcommit",), u"plane behind the escutcheon (dimension)")
-check("pinned plane works too", u"5 of 5 extras" in text, text)
+check("pinned plane works too", u"6 of 6 extras" in text, text)
 # a failed way leaves its plane behind: it gets hidden, so the project still sees two references
 text = expect_ok("planes can't be deleted", ("keepplanes", "planedim"), u"can't remove part of a handle")
-check("leftover planes are hidden", u"5 of 5 extras" in text, text)
+check("leftover planes are hidden", u"OK Generic Model: the project sees both handles" in text and u"5 of 6 extras" in text, text)
 real_of = F.FilteredElementCollector.OfClass
 F.FilteredElementCollector.OfClass = lambda self, cls: list(reversed(self.doc.of(cls))) if cls is F.ReferencePlane else self.doc.of(cls)
-text = expect_ok("planes come in another order", (), u"5 of 5 extras")
+text = expect_ok("planes come in another order", (), u"6 of 6 extras")
 F.FilteredElementCollector.OfClass = real_of
 end = text[text.index(u"Adapter end"):]
 check("the right plane is the adapter end", u"'Center (Left/Right)' (1)" in end[:200], end[:300])
+# a drain handle that is off is never kept, and the family opens on the 1-1/2" type
+keep = pt.FORMULAS
+for wrong in (("Handle Along", "Handle Setback - U Centers * cos(Swing Used)"),
+              ("Handle Near", "Handle Setback * 0.9 - U Centers * sin(Swing Used)")):
+    pt.FORMULAS = [(n, wrong[1] if n == wrong[0] else f) for n, f in keep]
+    expect_ok("wrong " + wrong[0], (), u"OK Down leg handle moves" if "Along" in wrong[0] else u"MISSING Drain handle follows")
+pt.FORMULAS = keep
+opened, real_save = [], F.Document.SaveAs
+F.Document.SaveAs = lambda self, path, opts: (opened.append((path, self.fm._cur.Name)), real_save(self, path, opts))[1]
+click()
+F.Document.SaveAs = real_save
+check("saved on the 1-1/2 type", [n for p, n in opened if p.endswith(u"Chrome P-Trap.rfa")] == [u'1-1/2" x 8-1/8" tube'], opened)
 expect_ok("a line without the setting keeps its handle", ("nolineref",), u"reference setting not confirmed")
 
 # Revit refuses a move after the adapter end was changed: everything goes back and the family is still good
@@ -280,9 +303,9 @@ docs = []
 real_close = F.Document.Close
 F.Document.Close = lambda self, save: (docs.append([q.refkind for q in self.of(F.ReferencePlane)]
                                                   if "Trap Swing" in self.fm.params else None), real_close(self, save))[1]
-expect_missing("adapter end is put back", (), END, 4)
+expect_missing("adapter end is put back", (), END, 5)
 F.FamilyManager.Set, F.Document.Close = real_edit, real_close
-check("adapter end is a center plane again", [d for d in docs if d] == [[1, 4, 12, 12, 12]], docs)
+check("adapter end is a center plane again", [d for d in docs if d] == [[1, 4] + [12] * 8], docs)
 expect_ok("no tips", ("tips",), u"no tip on")
 
 # whatever is missing, the run goes on to the end, reports everything and hands over nothing

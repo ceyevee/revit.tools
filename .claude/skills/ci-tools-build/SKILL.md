@@ -16,7 +16,7 @@ CI Tools is Chris's pyRevit extension for MEP Fabrication piping and plumbing. R
 - Write the plan as a Claude Doc (what he asked, why, the plan, testing, decisions needed), then post a decision card to approve it.
 
 ## 2. Build
-- Branch from main (`git fetch origin main && git checkout -b <topic> origin/main`). Never push to main. Chris merges PRs himself.
+- Branch from main (`git fetch origin main && git checkout -b <topic> origin/main`). Never push to main. Once Chris approves a build, push it, open the PR and merge it when GitHub's checks are green (Chris, 2026-12-23).
 - Before a risky change, keep a restore point: push a branch such as `<tool>-bNN-confirmed` (tag pushes and GitHub releases are blocked by the proxy). Keep only the latest confirmed one per tool plus the base branches; when a newer build is confirmed, retire the old branch into `docs/restore-points.md` (Chris, 2026-12-21). Rollback for Chris: `pyrevit extensions delete "CI Tools"`, then `pyrevit extend ui "CI Tools" https://github.com/ceyevee/revit.tools.git --branch=<branch>`.
 - IronPython 2.7 (pyRevit 6.1.0): no f-strings, use `.format()`, `unicode()`. Revit 2023 through 2026 must all work: guard version differences (`ElementId.Value` 2024+ vs `IntegerValue` gone in 2026; `PaletteCount` vs `GroupCount`).
 - Shared, testable logic goes in `lib/` (pure Python, no Revit/WPF imports) so the cloud checks can unit-test it. pyRevit puts `lib/` on every button's path.

@@ -29,6 +29,9 @@ INLET_Z = BOTTOM + HEIGHT                    # top of the inlet nut, where the d
 OUTLET_FOOT = INLET_Z - SLIP                 # bottom of the outlet nut
 MIN_STRAIGHT = 0.5625    # the fab adapter's connection point is about this far inside its face (Chris's screenshot,
                          # 2026-12-22), so a shorter straight part puts the bend in the adapter
+HANDLE_SETBACK = 6.0
+HANDLE_YS = (HANDLE_SETBACK * 0.1, HANDLE_SETBACK * 0.3)    # the drain handle's line, sideways from the inlet's center:
+                         # its middle clears the nut, so it isn't under the connector's grip
 HINGE_START = 60.0       # angle each hinge is drawn at
 MIN_EDGE = 0.0325        # Revit refuses curves shorter than about 1/32"
 
@@ -36,12 +39,13 @@ SIZES = {"small": {"od": 1.25, "wall": 0.054, "limit": 150.0},
          "large": {"od": 1.5, "wall": 0.035, "limit": 145.0}}
 
 # (type name, size, wall tube length D)
-TYPES = [(u'1-1/4" x 7-1/2" tube', "small", 7.5),
-         (u'1-1/4" x 9-1/2" tube', "small", 9.5),
-         (u'1-1/4" x 10" tube', "small", 10.0),
-         (u'1-1/2" x 8-1/8" tube', "large", 8.125),
+# The first one is what Revit places first: 1-1/4" is rare (Chris, 2026-12-22).
+TYPES = [(u'1-1/2" x 8-1/8" tube', "large", 8.125),
          (u'1-1/2" x 11-1/8" tube', "large", 11.125),
-         (u'1-1/2" x 15" tube', "large", 15.0)]
+         (u'1-1/2" x 15" tube', "large", 15.0),
+         (u'1-1/4" x 7-1/2" tube', "small", 7.5),
+         (u'1-1/4" x 9-1/2" tube', "small", 9.5),
+         (u'1-1/4" x 10" tube', "small", 10.0)]
 
 # Formulas of the finished family. Plain names only: a slash or a dash in a name is read as math.
 FORMULAS = [("Small Size", "not(Large Size)"),
@@ -58,7 +62,11 @@ FORMULAS = [("Small Size", "not(Large Size)"),
             ("Swing Used", "if(Trap Swing > Swing Limit, Swing Limit, "
                            "if(Trap Swing < -1 * Swing Limit, -1 * Swing Limit, Trap Swing))"),
             ("Swing Out of Range", "or(Trap Swing > Swing Limit * 1.0001, Trap Swing < -1.0001 * Swing Limit)"),
-            ("Hinge Angle", "Square Angle + Swing Used / 2")]
+            ("Hinge Angle", "Square Angle + Swing Used / 2"),
+            # where the drain handle's helper planes go, measured from planes Handle Setback to the side
+            ("Handle Along", "Handle Setback + U Centers * cos(Swing Used)"),
+            ("Handle Near", "Handle Setback * 0.9 + U Centers * sin(Swing Used)"),
+            ("Handle Far", "Handle Setback * 0.7 + U Centers * sin(Swing Used)")]
 
 
 # Backup for the drain connector: a ring placed by formula, measured from planes set CARRIER_OFFSET to the side.
@@ -69,7 +77,7 @@ CARRIER_FORMULAS = [("Drain X", "Carrier Offset + Arm Used + U Centers * cos(Swi
 
 # What Revit shows when the mouse rests on a parameter.
 TIPS = {"Adapter to Trap Center": u"From the trap adapter's connection point to the center of the arm's down leg, where "
-                                  u"the U swings. Type it (more than 0) or drag the handle on the down leg.",
+                                  u"the U swings. Type it (more than 0) or drag the handle beside the drain inlet.",
         "Longest Reach": u"The most Adapter to Trap Center can be: the full Tube Length.",
         "Shortest Reach": u"The least Adapter to Trap Center can be: the bend meets the trap adapter there.",
         "Trap Swing": u"Turns the U around the arm's down leg. 0 points straight away from the wall. The inlet nut hits "

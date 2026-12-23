@@ -15,7 +15,7 @@ FAULT = {"n": 0, "at": None}      # makes the at-th change to any document throw
 BROKEN = set()          # any of: faces, built, align, lineardim, symbolfaces, connectors, diameter, drift, facehost, partangle,
                         # linesketch, flip, angular, levelhost, levelsketch, point, deep, edges, nosolid, viewonly, downonly,
                         # norefs, stuckdim, projects, isref, oddrefs, linehandle, stuckhandle, tips, unseen, originref, nolineref, blanktext, handlejam,
-                        # planedim, setbackcommit, keepplanes
+                        # planedim, setbackcommit, keepplanes, endlock, drainjam, trig
 MIN_CURVE = 0.00256
 EPS = 1e-6
 
@@ -90,9 +90,13 @@ class Curve(object):
         return Ref("end", self.owner, index=i)
 
     def GetEndPoint(self, i):
-        w = self.owner
+        w, vals = self.owner, self.owner.doc.values()
         d = (self.a, self.b)[i] - w.start
-        return moved(w.start, w.dims if "stuckhandle" not in BROKEN else {}, w.doc.values()) + d
+        p = moved(w.start, w.dims if "stuckhandle" not in BROKEN else {}, vals) + d
+        for plane in w.ends.get(i, ()):       # an end locked to a plane goes along with it
+            if abs(plane.Normal.Y) > 0.5:
+                p = XYZ(p.X, plane.at(vals).Y, p.Z)
+        return p
 
 
 class Line(Curve):
@@ -344,10 +348,13 @@ class FamilyManager(object):
             "a labeled distance has to stay above 0")
         need("handlejam" not in BROKEN or self.doc.closed or p.name != "Escutcheon Handle" or abs(v - 0.25) < 0.01 or not [
             e for e in self.doc.of(ModelCurve) if e.dims and self._cur.Name.startswith("1-1/2")], "Constraints are not satisfied")
+        need("drainjam" not in BROKEN or p.name != "Trap Swing" or abs(v) < 2 or not self._cur.Name.startswith("1-1/2") or not [
+            e for e in self.doc.of(ModelCurve) if e.ends], "Constraints are not satisfied")
         self._cur.vals[p.name] = v
 
     def SetFormula(self, p, text):
         self.doc.edit()
+        need("trig" not in BROKEN or "sin(" not in text and "cos(" not in text, "The formula is not valid")
         code, used = translate(text, self.params)
         for n in used:
             need(p.inst or not self.params[n].inst, "a type formula reads the instance parameter " + n)
@@ -465,7 +472,7 @@ class ReferencePlane(Element):
 def moved(o, dims, vals):
     p = {"X": o.X, "Y": o.Y}
     for axis, (base, sign, name) in dims.items():
-        p[axis] = base + sign * vals[name]
+        p[axis] = getattr(base.at(vals), axis) + sign * vals[name]
     return XYZ(p["X"], p["Y"], o.Z)
 
 
@@ -633,7 +640,7 @@ class ModelCurve(Element):
     def __init__(self, doc, curve):
         Element.__init__(self, doc)
         self.curve, self.is_ref, self.label = curve, False, None
-        self.dims, self.refkind, self.origin = {}, 1, False
+        self.dims, self.refkind, self.origin, self.ends = {}, 1, False, {}
         self.start = curve.a
 
     ref_texts, tied = LINE_REFERENCE, None
@@ -951,7 +958,7 @@ class Create(object):
         span = getattr({"inst": lambda: b.loc, "plane": lambda: b.o, "line": lambda: b.start}[refs[1].kind](), axis) - base
         need(abs(span) > MIN_CURVE, "no distance to dimension")
         d = Dimension(self.doc, "length", b, abs(span))
-        d.axis, d.base, d.sign = axis, base, 1 if span > 0 else -1
+        d.axis, d.base, d.sign = axis, a, 1 if span > 0 else -1
         return d
 
     def NewAlignment(self, view, a, b):
@@ -959,6 +966,11 @@ class Create(object):
         need("align" not in BROKEN, "The references are not geometrically aligned")
         if a.kind == "line" and b.kind == "inst":
             b.owner.follow = a.owner
+        elif a.kind == "end" and b.kind == "plane":
+            need("endlock" not in BROKEN or not b.owner.dims, "The references are not geometrically aligned")
+            at, on = a.owner.GeometryCurve.GetEndPoint(a.index), b.owner.now()
+            need(abs((at - on).DotProduct(b.owner.Normal)) < 1e-5, "The references are not geometrically aligned")
+            a.owner.ends[a.index] = a.owner.ends.get(a.index, ()) + (b.owner,)
         elif a.kind == "end" and b.kind == "inst":
             b.owner.pinned = True
         elif a.kind == "plane" and b.kind == "inst" and b.which == "CenterLeftRight":
@@ -1023,7 +1035,13 @@ class Document(object):
     def Delete(self, eid):
         self.edit()
         need("keepplanes" not in BROKEN or not isinstance(self.els[eid.Value], ReferencePlane), "can't be deleted")
-        self.els.pop(eid.Value).alive = False
+        gone = self.els.pop(eid.Value)
+        for e in self.els.values():          # the distances measured from it, and what was locked to it, go too
+            for axis in [k for k, d in getattr(e, "dims", {}).items() if d[0] is gone]:
+                del e.dims[axis]
+            for i, planes in list(getattr(e, "ends", {}).items()):
+                e.ends[i] = tuple(p for p in planes if p is not gone)
+        gone.alive = False
 
     regens = 0
 
@@ -1175,7 +1193,7 @@ class _FailureOptions(object):
 
 def copy(state):
     out = dict(state)
-    for k in ("own", "driven", "dims"):
+    for k in ("own", "driven", "dims", "ends"):
         if k in out:
             out[k] = dict(out[k])
     return out
