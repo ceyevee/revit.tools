@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""A small stand-in for Revit's family editor, for the P-Trap Builder. It is NOT Revit.
+"""A small stand-in for Revit's family editor, for the P-Trap and Disposal Builders. It is NOT Revit.
 
 It does the family math for real: types, instance values, formulas, nested families, labeled dimensions,
 hinges on reference lines and connectors that ride on faces of nested parts. It also refuses what Revit is
@@ -15,7 +15,8 @@ FAULT = {"n": 0, "at": None}      # makes the at-th change to any document throw
 BROKEN = set()          # any of: faces, built, align, lineardim, symbolfaces, connectors, diameter, drift, facehost, partangle,
                         # linesketch, flip, angular, levelhost, levelsketch, point, deep, edges, nosolid, viewonly, downonly,
                         # norefs, stuckdim, projects, isref, oddrefs, linehandle, stuckhandle, tips, unseen, originref, nolineref, blanktext, handlejam,
-                        # planedim, setbackcommit, keepplanes, endlock, drainjam, trig, rimplane, stuckring, nopurge, purgejam, stubborn, secondpass, loosechrome
+                        # planedim, setbackcommit, keepplanes, endlock, drainjam, trig, rimplane, stuckring, nopurge, purgejam, stubborn, secondpass, loosechrome,
+                        # Disposal Builder: noelevation, planehost, offsetparam, standflip, backplanes, planesketch, zdim, hiddenseen, stucklevel, minusnormal
 MIN_CURVE = 0.00256
 EPS = 1e-6
 
@@ -97,7 +98,11 @@ class Curve(object):
         for plane in w.ends.get(i, ()):       # an end locked to a plane goes along with it
             if abs(plane.Normal.Y) > 0.5:
                 return XYZ(p.X, plane.at(vals).Y, p.Z)
+            if abs(plane.Normal.X) > 0.5 and w.level:
+                return XYZ(plane.at(vals).X, p.Y, p.Z)
         if near_plane is not None and near_plane.Id.Value in w.doc.els:
+            if w.level:
+                return XYZ(near_plane.at(vals).X + off, p.Y, p.Z)
             return XYZ(p.X, near_plane.at(vals).Y + off, p.Z)
         return p
 
@@ -197,7 +202,7 @@ class BuiltInParameter(object):
 
 names(BuiltInParameter, "FAMILY_WORK_PLANE_BASED FAMILY_ALWAYS_VERTICAL IS_VISIBLE_PARAM MATERIAL_ID_PARAM "
       "EXTRUSION_START_PARAM EXTRUSION_END_PARAM CONNECTOR_DIAMETER CONNECTOR_RADIUS SYMBOL_NAME_PARAM ELEM_REFERENCE_NAME "
-      "ELEM_IS_REFERENCE")
+      "ELEM_IS_REFERENCE INSTANCE_FREE_HOST_OFFSET_PARAM")
 
 
 class BuiltInCategory(object):
@@ -474,18 +479,35 @@ class ReferencePlane(Element):
 
 
 def moved(o, dims, vals):
-    p = {"X": o.X, "Y": o.Y}
+    p = {"X": o.X, "Y": o.Y, "Z": o.Z}
     for axis, (base, sign, name) in dims.items():
         p[axis] = getattr(base.at(vals), axis) + sign * vals[name]
-    return XYZ(p["X"], p["Y"], o.Z)
+    return XYZ(p["X"], p["Y"], p["Z"])
+
+
+def across(normal):
+    """The axis a plane or a distance runs along."""
+    return "X" if abs(normal.X) > 0.5 else "Y" if abs(normal.Y) > 0.5 else "Z"
 
 
 class ViewType(object):
-    FloorPlan = "FloorPlan"
+    FloorPlan, Elevation = "FloorPlan", "Elevation"
 
 
-class ViewPlan(Element):
-    IsTemplate, ViewType = False, "FloorPlan"
+class View(Element):
+    IsTemplate, ViewType, ViewDirection = False, "FloorPlan", XYZ.BasisZ
+
+
+class ViewPlan(View):
+    pass
+
+
+class ViewSection(View):
+    ViewType = "Elevation"
+
+    def __init__(self, doc, direction):
+        View.__init__(self, doc)
+        self.ViewDirection = direction
 
 
 class Level(Element):
@@ -503,6 +525,10 @@ class SketchPlane(Element):
         if isinstance(plane, ElementId):
             need("levelsketch" not in BROKEN, "no sketch plane on this level")
             s.plane = Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero)
+            on = doc.els[plane.Value]
+            if isinstance(on, ReferencePlane):
+                need("planesketch" not in BROKEN, "no sketch plane on this plane")
+                s.plane, s.on = on.GetPlane(), on
         if isinstance(plane, Ref):
             need(plane.kind == "lineface" and "linesketch" not in BROKEN, "The reference is not a planar face")
         return s
@@ -512,7 +538,11 @@ class SketchPlane(Element):
             return Plane.CreateByNormalAndOrigin(XYZ.BasisZ * (1 if self.plane.up else -1), XYZ.Zero)
         return self.plane
 
+    on = None
+
     def GetPlaneReference(self):
+        if self.on is not None:
+            return Ref("plane", self.on, sketched=True)
         if not isinstance(self.plane, Ref):
             return Ref("level", self, sketched=True)
         return Ref("lineface", self.plane.owner, up=self.plane.up, sketched=True)
@@ -606,7 +636,7 @@ class Form(Element):
 class Extrusion(Form):
     def area(self, i, vals):
         loops = [[c.radius for c in lp if isinstance(c, Arc)] for lp in self.profile]
-        return math.pi * (loops[0][0] ** 2 - loops[1][0] ** 2) if loops[0] else 0.0
+        return math.pi * (loops[0][0] ** 2 - (loops[1][0] ** 2 if len(loops) > 1 else 0)) if loops[0] else 0.0
 
     has = Form.has + ("EXTRUSION_START_PARAM", "EXTRUSION_END_PARAM")
 
@@ -654,6 +684,7 @@ class ModelCurve(Element):
         self.curve, self.is_ref, self.label = curve, False, None
         self.dims, self.refkind, self.origin, self.ends = {}, 1, False, {}
         self.start, self.auto = curve.a, {}
+        self.level = abs(curve.a.Y - curve.b.Y) < EPS and abs(curve.a.Z - curve.b.Z) < EPS      # drawn along X
 
     ref_texts, tied = LINE_REFERENCE, None
 
@@ -709,10 +740,13 @@ class FamilyInstanceReferenceType(object):
 
 
 class FamilyInstance(Element):
+    has = ("INSTANCE_FREE_HOST_OFFSET_PARAM",)
+
     def __init__(self, doc, ref, loc, direction, sym):
         Element.__init__(self, doc)
         self.sym, self.sub, self.loc, self.dir = sym, sym.sub, loc, math.atan2(direction.Y, direction.X)
         self.ref, self.dims, self.plane, self.follow, self.pinned = ref, {}, None, None, False
+        self.way = direction
         self.Host = None
 
     def LookupParameter(self, name):
@@ -733,6 +767,7 @@ class FamilyInstance(Element):
     def IsWorkPlaneFlipped(self, v):
         self.doc.edit()
         need("flip" not in BROKEN, "Work plane cannot be flipped for this instance.")
+        need("standflip" not in BROKEN or self.ref is None or self.ref.kind != "plane", "Work plane cannot be flipped for this instance.")
         self.flipped = v
 
     def GetReferenceName(self, ref):
@@ -755,6 +790,18 @@ class FamilyInstance(Element):
     def GetTransform(self, vals=None):
         vals = vals or self.doc.values()
         o, a = self.loc, self.dir
+        if self.ref is not None and self.ref.kind == "plane":       # on a plane: goes along with it, X as placed, Z its normal
+            on = self.ref.owner
+            z = on.Normal * (-1 if self.flipped else 1)
+            if "stucklevel" not in BROKEN or across(z) != "Z":
+                o = o + z * (on.at(vals) - o).DotProduct(z)
+            o = moved(o, self.dims if "stuckdim" not in BROKEN else {}, vals)
+            if self.plane:
+                o = XYZ(self.plane.at(vals).X, o.Y, o.Z)
+            return Transform(o, self.way, z.CrossProduct(self.way), z)
+        if self.ref is None or self.ref.kind == "level":
+            need("offsetparam" not in BROKEN or "INSTANCE_FREE_HOST_OFFSET_PARAM" not in self.driven, "the offset is read-only")
+            o = o + XYZ.BasisZ * self.read("INSTANCE_FREE_HOST_OFFSET_PARAM", vals, 0.0)
         if self.ref is not None and self.ref.kind == "lineface":
             a = self.ref.owner.angle(vals)
             if self.ref.up == self.flipped:
@@ -944,11 +991,23 @@ class Create(object):
                                 if abs(p.Normal.Y) > 0.5)
                 if planes:
                     c.auto[i] = (planes[0][2], end.Y - planes[0][2].now().Y)
+        if c.level:
+            on = [p for p in self.doc.of(ReferencePlane) if abs(p.Normal.Z) > 0.5 and abs(p.now().Z - curve.a.Z) < 1e-5]
+            c.tied = on[0] if on else None
+            for i, end in enumerate((curve.a, curve.b)):
+                planes = sorted((abs(end.X - p.now().X), p.Id.Value, p) for p in self.doc.of(ReferencePlane)
+                                if abs(p.Normal.X) > 0.5)
+                c.auto[i] = (planes[0][2], end.X - planes[0][2].now().X)
         return c
 
     def NewReferencePlane(self, a, b, cut, view):
         need("rimplane" not in BROKEN or a.X == b.X or min(abs(a.Y * 12 - y) for y in (0.9, 2.1)) > EPS, "no plane")
-        p = ReferencePlane(self.doc, *((XYZ.BasisX, XYZ(a.X, 0, 0)) if a.X == b.X else (XYZ.BasisY, XYZ(0, a.Y, 0))))
+        n = (b - a).CrossProduct(cut) * (-1 if "minusnormal" in BROKEN else 1)
+        need(n.GetLength() > EPS, "the input geometry is not correct to lay out the reference plane")
+        n = n * (1 / n.GetLength())
+        axis = across(n)
+        need(near(n * (1 if getattr(n, axis) > 0 else -1), getattr(XYZ, "Basis" + axis)), "a slanted plane")
+        p = ReferencePlane(self.doc, n, XYZ(*[getattr(a, k) if k == axis else 0 for k in "XYZ"]))
         p.born = self.doc.regens
         return p
 
@@ -970,8 +1029,12 @@ class Create(object):
         need(refs[1].kind != "plane" or "planedim" not in BROKEN, "invalid reference")
         need(refs[1].kind != "line" or "linehandle" not in BROKEN, "invalid reference")
         a, b = refs[0].owner, refs[1].owner
-        axis = "X" if abs(a.Normal.X) > 0.5 else "Y"
-        need(refs[1].kind != "inst" or refs[1].which == {"X": "CenterLeftRight", "Y": "CenterFrontBack"}[axis],
+        axis = across(a.Normal)
+        need(axis == "Z" and "zdim" not in BROKEN or abs(view.ViewDirection.Z) > 0.5, "the view can't show this distance")
+        need(axis != "Z" or abs(view.ViewDirection.Z) < 0.5, "the view can't show this distance")
+        need(abs(getattr(line.b - line.a, axis)) > EPS and (line.b - line.a).GetLength() - abs(getattr(line.b - line.a, axis)) < EPS,
+             "the dimension line doesn't run across the references")
+        need(refs[1].kind != "inst" or refs[1].which == {"X": "CenterLeftRight", "Y": "CenterFrontBack"}.get(axis),
              "the references are not parallel")
         base = getattr(a.now(), axis)
         span = getattr({"inst": lambda: b.loc, "plane": lambda: b.o, "line": lambda: b.start}[refs[1].kind](), axis) - base
@@ -995,13 +1058,18 @@ class Create(object):
         elif a.kind == "end" and b.kind == "inst":
             b.owner.pinned = True
         elif a.kind == "plane" and b.kind == "inst" and b.which == "CenterLeftRight":
-            need(near(b.owner.loc, a.owner.o), "not aligned")
+            need(abs(b.owner.loc.X - a.owner.o.X) < EPS, "not aligned")
             b.owner.plane = a.owner
 
     def NewFamilyInstance(self, *a):
         if len(a) == 4 and isinstance(a[0], Ref):
             ref, loc, direction, sym = a
             need(sym.wpb, "the family is not work plane based")
+            if ref.kind == "plane":
+                need("planehost" not in BROKEN or ref.sketched, "The reference is not a face")
+                n = ref.owner.Normal
+                need(ref.owner.born != self.doc.regens, "the plane has no geometry yet")
+                need(abs(n.DotProduct(direction)) < EPS, "the direction is not on the plane")
             need("facehost" not in BROKEN or ref.kind != "lineface" or ref.sketched, "can't get the face")
             need("levelhost" not in BROKEN or ref.kind != "level", "The reference is not a face")
         elif len(a) == 3:
@@ -1026,8 +1094,11 @@ class Document(object):
         ViewPlan(self)
         if family:
             self.OwnerFamily = Family(self)
+            if "noelevation" not in BROKEN:
+                for way in (XYZ.BasisX, XYZ.BasisY * -1):
+                    ViewSection(self, way)
             for n in (XYZ.BasisX, XYZ.BasisY):
-                rp = ReferencePlane(self, n, XYZ.Zero)
+                rp = ReferencePlane(self, n * (-1 if "backplanes" in BROKEN else 1), XYZ.Zero)
                 rp.refkind, rp.origin = (1 if n.X else 4), True
             for _ in range(3):
                 outer, inner = Leftover(self), Leftover(self)
@@ -1105,7 +1176,10 @@ class Document(object):
         out = []
         for c in self.of(ModelCurve):
             t = c.tied
-            if t is not None and t.Id.Value in self.els:
+            if t is not None and t.Id.Value in self.els and c.level:
+                if abs(c.GeometryCurve.GetEndPoint(0).Z - t.now().Z) > 1e-5:
+                    out.append(c)
+            elif t is not None and t.Id.Value in self.els:
                 x = t.now().X if isinstance(t, ReferencePlane) else t.GetTransform().Origin.X
                 if abs(c.GeometryCurve.GetEndPoint(0).X - x) > 1e-5:
                     out.append(c)
@@ -1131,7 +1205,7 @@ class Document(object):
         """Solids of this family as seen from an instance: hidden sizes left out."""
         out = []
         for f in self.of(Form):
-            if not f.read("IS_VISIBLE_PARAM", vals, 1):
+            if not f.read("IS_VISIBLE_PARAM", vals, 1) and "hiddenseen" not in BROKEN:
                 continue
             faces = []
             for i, (o, n) in enumerate(f.faces(vals)):
