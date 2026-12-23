@@ -13,7 +13,7 @@ Each Revit round costs Chris a pyRevit Update and a test run (the full Swap Valv
    - `checks/check_api.py`: every `DB.X.Y` must exist in every Revit version listed in `checks/revit-versions.txt` (NOTEs for version-only members used inside try).
    - `checks/check_xaml.py`: inline `NAME_XAML = u"""..."""` must be well-formed and every handler must exist.
    - Unit tests for pure `lib/` modules (example: `checks/sim/test_picker.py`), run on CPython and on IronPython via PyCheck.
-   - Button tests on fabsim for small tools: `checks/sim/test_endconn.py` builds pipe runs, clicks Grooved and Weld via runpy, and records ci_ui calls by patching `ci_ui.UI.toast/check_list/stop`.
+   - Button tests on fabsim for small tools: `checks/sim/test_endconn.py` builds pipe runs, clicks Grooved and Weld via runpy, and records ci_ui calls by patching `ci_ui.UI.toast/check_list/stop`. `test_renumber.py` also answers a form and choices, feeds PickObject clicks through the real selection filter, and checks view colors and undo; fabsim has FamilyInstance, AssemblyInstance and view overrides for it.
    - The simulator run of the test button, quick and full, both engines, with `--expect N` case counts.
 2. **The test button in Revit** (e.g. `Dev.panel/Dev.pulldown/Swap Valve Test`): builds real runs in Chris's services, runs the real tool through its `__ci_test__` hooks, checks the results, rolls everything back, writes `.txt` + `.json` reports to `Documents\CI Tools Snapshots`. Click = quick, Shift+click = full. Part picks are cached in a plan JSON.
 3. **Chris's hands-on check** for what can't be automated (WPF windows, PickObject clicks): give a 1-minute checklist.

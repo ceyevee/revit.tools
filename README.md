@@ -7,6 +7,7 @@ pyRevit tools for MEP Fabrication piping and plumbing in Revit 2023 and newer.
 | Connector | Grooved | Changes the free end of each selected fabrication pipe to a grooved end. |
 | Connector | Weld | Changes the free end of each selected fabrication pipe to a bevel (weld) end. |
 | Navigation | Zoom Selection | Zooms the active view to the selected elements. |
+| Piping | Renumber | Numbers parts (L2-DCW-01) in the order you click them, or a selection or the whole view at once, each service on its own. Never gives a part another service's name; asks before replacing a value. |
 | Piping | Swap Valve | Replaces valves (selected, schedule rows, or clicked one by one) and reconnects both sides, keeping size, rotation, PMI values and tags. |
 | Select | Assemblies | Selects every assembly in the active view. |
 | Select | Neighbors | Adds connected parts to the selection, looking through joints. |
@@ -25,7 +26,7 @@ Every push and pull request runs `checks/run_all.sh` on GitHub:
 2. Checks every Revit API name against Revit 2023, 2024, 2025 and 2026.
 3. Checks the ribbon layout: every button is listed where a `bundle.yaml` layout exists, and has a title and a 96x96 icon.
 4. Undefined names (pyflakes), the window rule (every window through `lib/ci_ui.py`), inline XAML.
-5. Runs the tests and the fab simulator (Swap Valve Test end to end, Grooved and Weld) on IronPython 2.7 and CPython 3,
+5. Runs the tests and the fab simulator (Swap Valve Test end to end, Grooved, Weld and Renumber) on IronPython 2.7 and CPython 3,
    plus a fake Windows desktop for keyboard and focus code.
 
 For quick feedback while editing: `checks/run_all.sh --quick` (about 1 s). See [QUICKSTART.md](QUICKSTART.md).

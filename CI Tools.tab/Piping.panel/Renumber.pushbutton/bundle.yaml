@@ -1,0 +1,9 @@
+title: Renumber
+tooltip: >-
+  Build 1.0. Numbers parts in the order you want, like L2-DCW-01. Pick what to number (category, then type), the
+  parameter to write to, the service and the prefix. Click in Order: click the parts one by one; parts on other
+  services are grayed out and can't be clicked; click the last one again to take its number back; Esc stops.
+  Auto: every part of that type in the view at once, left to right or top to bottom, each service with its own
+  numbers. With parts selected first, only those are numbered. A part that already has a value is only overwritten
+  if you say so, and a part can't get another service's name. The whole run is one undo. Plumbing fixtures are left
+  out.

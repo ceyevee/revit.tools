@@ -92,10 +92,10 @@ def filter_items(entries, query, hints=False):
     return [e for e in entries if matches(query, e[0], e[1] if hints else u"")]
 
 
-def bar_parts(prompt, count, last):
+def bar_parts(prompt, count, last, verb=u"swapped"):
     """The click-mode bar's texts: (prompt, count text or '', last text or '')."""
     c = u"{}".format(count) if count else u""
-    l = u"swapped \u00b7 last: {}".format(last) if last else (u"done" if count else u"")
+    l = u"{} \u00b7 last: {}".format(verb, last) if last else (u"done" if count else u"")
     return prompt or u"", c, l
 
 
