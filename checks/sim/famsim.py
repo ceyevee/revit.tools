@@ -17,6 +17,7 @@ BROKEN = set()          # any of: faces, built, align, lineardim, symbolfaces, c
                         # norefs, stuckdim, projects, isref, oddrefs, linehandle, stuckhandle, tips, unseen, originref, nolineref, blanktext, handlejam,
                         # planedim, setbackcommit, keepplanes, endlock, drainjam, trig, rimplane, stuckring, nopurge, purgejam, stubborn, secondpass, loosechrome,
                         # Disposal Builder: noelevation, planehost, offsetparam, standflip, backplanes, planesketch, zdim, hiddenseen, stucklevel, minusnormal
+                        # Shower Builder: radial, diametric, sketchrefs, edgerefs, loosecircle, facealign, startparam, ydim, badrange
 MIN_CURVE = 0.00256
 EPS = 1e-6
 
@@ -90,7 +91,11 @@ class Curve(object):
     def GetEndPointReference(self, i):
         return Ref("end", self.owner, index=i)
 
+    owner = None
+
     def GetEndPoint(self, i):
+        if self.owner is None:          # not in a document yet
+            return (self.a, self.b)[i]
         w, vals = self.owner, self.owner.doc.values()
         near_plane, off = w.auto.get(i, (None, 0))
         d = (self.a, self.b)[i] - w.start
@@ -117,8 +122,17 @@ class Line(Curve):
 
 
 class Arc(Curve):
+    full = False
+
     @staticmethod
-    def Create(a, b, mid):
+    def Create(a, b, mid, end=None, xaxis=None, yaxis=None):
+        if xaxis is not None:                # center, radius, from, to, x axis, y axis: a full circle
+            need(b > MIN_CURVE and abs(end - mid - 2 * math.pi) < 1e-9, "only full circles here")
+            need(abs(xaxis.DotProduct(yaxis)) < EPS, "the axes aren't square")
+            c = Arc()
+            c.a = c.b = c.mid = a + xaxis * b
+            c.center, c.radius, c.full, c.pts = a, b, True, [a, a + xaxis * b, a + yaxis * b, a - yaxis * b]
+            return c
         n = (b - a).CrossProduct(mid - a)
         need(n.GetLength() > 1e-9, "arc points are in line")
         c = Arc()
@@ -293,6 +307,9 @@ class FamilyType(object):
     def AsInteger(self, p):
         return int(self.fm.doc.values()[p.name])
 
+    def AsDouble(self, p):
+        return float(self.fm.doc.values()[p.name])
+
 
 class FamilyManager(object):
     def __init__(self, doc):
@@ -374,6 +391,7 @@ class FamilyManager(object):
 
     def AssociateElementParameterToFamilyParameter(self, ep, p):
         self.doc.edit()
+        need("startparam" not in BROKEN or ep.key != "EXTRUSION_START_PARAM", "the start can't be associated")
         need(ep.spec == p.spec, "parameter types differ: {} / {}".format(ep.key, p.name))
         ep.el.driven[ep.key] = p.name
 
@@ -394,6 +412,7 @@ def translate(text, params):
             spots.append(n)
             used.append(n)
             text = re.sub(pat, "@{}@".format(len(spots) - 1), text)
+    need("badrange" not in BROKEN or "atan" not in text, "The formula is not valid")
     for f in ("if", "or", "not", "and"):
         text = re.sub(r"\b{}\(".format(f), "f_{}(".format(f), text)
     need(not re.search(r"[A-Za-z ]*[A-Z][a-z]+", text), "unknown name in formula: " + text)
@@ -401,7 +420,7 @@ def translate(text, params):
 
 
 FUNCS = {"f_if": lambda a, b, c: b if a else c, "f_or": lambda *a: int(any(a)), "f_not": lambda a: int(not a),
-         "f_and": lambda *a: int(all(a)), "cos": math.cos, "sin": math.sin}
+         "f_and": lambda *a: int(all(a)), "cos": math.cos, "sin": math.sin, "atan": math.atan, "sqrt": math.sqrt}
 
 
 # ---- elements
@@ -578,6 +597,12 @@ class Edge(object):
         a.Center = self.face.true_center
         return a
 
+    @property
+    def Reference(self):
+        ref = self.face.Reference
+        need(ref is not None and "edgerefs" not in BROKEN, "no reference")
+        return Ref("arc", ref.owner, full=getattr(ref.owner.profile[0][0], "full", False))
+
 
 class PlanarFace(Face):
     """Geometry read before a change to the document can't be used after it."""
@@ -633,22 +658,80 @@ class Form(Element):
                        for i, (o, n) in enumerate(self.faces(self.doc.values()))])]
 
 
+class Sketch(object):
+    def __init__(self, form):
+        self.form = form
+
+    @property
+    def Profile(self):
+        for lp in self.form.profile:
+            for c in lp:
+                c.Reference = None if "sketchrefs" in BROKEN else Ref("arc", self.form, full=getattr(c, "full", False))
+        return self.form.profile
+
+
 class Extrusion(Form):
-    def area(self, i, vals):
-        loops = [[c.radius for c in lp if isinstance(c, Arc)] for lp in self.profile]
-        return math.pi * (loops[0][0] ** 2 - (loops[1][0] ** 2 if len(loops) > 1 else 0)) if loops[0] else 0.0
-
+    """Round or straight sided. A single loop of four lines also shows its side faces, which can be aligned to planes."""
     has = Form.has + ("EXTRUSION_START_PARAM", "EXTRUSION_END_PARAM")
+    size = None              # (parameter, 1 for a radius or 2 for a diameter)
 
-    def faces(self, vals):
+    def __init__(self, doc):
+        Form.__init__(self, doc)
+        self.sides = {}      # side number: the plane it is locked to
+
+    @property
+    def Sketch(self):
+        return Sketch(self)
+
+    def points(self, vals):
+        """The corners, with the sides that are locked to planes where those are now."""
+        pts = [XYZ(c.a.X, c.a.Y, c.a.Z) for c in self.profile[0]]
+        for i, plane in self.sides.items():
+            axis = across(plane.Normal)
+            for q in (pts[i], pts[(i + 1) % len(pts)]):
+                setattr(q, axis, getattr(plane.at(vals), axis))
+        return pts
+
+    def boxed(self):
+        return len(self.profile) == 1 and len(self.profile[0]) == 4 and not [c for c in self.profile[0] if isinstance(c, Arc)]
+
+    def span(self, vals):
         start = self.read("EXTRUSION_START_PARAM", vals, 0.0) if "stuckring" not in BROKEN else 0.0
         end = self.read("EXTRUSION_END_PARAM", vals)
         if "stuckring" in BROKEN and "EXTRUSION_START_PARAM" in self.driven:
             end = self.own["EXTRUSION_END_PARAM"]
         need(end - start > MIN_CURVE, "the extrusion has no thickness")
-        n = self.plane.Normal
-        c = self.center
-        return [(c + n * start, n * -1), (c + n * end, n)]
+        return start, end
+
+    def area(self, i, vals):
+        if self.boxed():
+            start, end = self.span(vals)
+            p = self.points(vals)
+            if i > 1:
+                return (p[i - 2] - p[(i - 1) % 4]).GetLength() * (end - start)
+            return (p[1] - p[0]).CrossProduct(p[3] - p[0]).GetLength()
+        loops = [[c.radius for c in lp if isinstance(c, Arc)] for lp in self.profile]
+        if self.size:
+            return math.pi * (vals[self.size[0]] / self.size[1]) ** 2
+        return math.pi * (loops[0][0] ** 2 - (loops[1][0] ** 2 if len(loops) > 1 else 0)) if loops[0] else 0.0
+
+    def faces(self, vals):
+        start, end = self.span(vals)
+        n, c = self.plane.Normal, self.center
+        if not self.boxed():
+            if self.size and "loosecircle" in BROKEN:          # the circle grows from its edge, not from its center
+                arc = self.profile[0][0]
+                c = c + (arc.a - c) * (1 - vals[self.size[0]] / self.size[1] / arc.radius)
+            return [(c + n * start, n * -1), (c + n * end, n)]
+        p = self.points(vals)
+        c = (p[0] + p[2]) * 0.5
+        out = [(c + n * start, n * -1), (c + n * end, n)]
+        for i in range(4):
+            mid = (p[i] + p[(i + 1) % 4]) * 0.5
+            need((p[(i + 1) % 4] - p[i]).GetLength() > MIN_CURVE, "a side has no length")
+            d = mid - c
+            out.append((mid + n * ((start + end) / 2), d * (1 / d.GetLength())))
+        return out
 
 
 class Revolution(Form):
@@ -734,6 +817,20 @@ class Dimension(Element):
     FamilyLabel = property(None, _label)
 
 
+class RoundDimension(Element):
+    def __init__(self, doc, form, share):
+        Element.__init__(self, doc)
+        self.form, self.share = form, share
+
+    def _label(self, p):
+        self.doc.edit()
+        need(p.spec == "length", "wrong label type")
+        need(abs(self.doc.values()[p.name] / self.share - self.form.profile[0][0].radius) < EPS, "Constraints are not satisfied")
+        self.form.size = (p.name, self.share)
+
+    FamilyLabel = property(None, _label)
+
+
 class FamilyInstanceReferenceType(object):
     CenterFrontBack, CenterLeftRight = "CenterFrontBack", "CenterLeftRight"
     WeakReference, StrongReference = "Weak Reference", "Strong Reference"
@@ -757,6 +854,7 @@ class FamilyInstance(Element):
 
     CanFlipWorkPlane = True
     flipped = False
+    plane_y = None
     label = None
 
     @property
@@ -789,6 +887,12 @@ class FamilyInstance(Element):
 
     def GetTransform(self, vals=None):
         vals = vals or self.doc.values()
+        t = self._transform(vals)
+        if self.plane_y is not None:
+            t.Origin = XYZ(t.Origin.X, self.plane_y.at(vals).Y, t.Origin.Z)
+        return t
+
+    def _transform(self, vals):
         o, a = self.loc, self.dir
         if self.ref is not None and self.ref.kind == "plane":       # on a plane: goes along with it, X as placed, Z its normal
             on = self.ref.owner
@@ -928,9 +1032,31 @@ class Family(Element):
         return self.symbols
 
 
+class TypeParam(object):
+    """A type parameter of a family loaded in another document."""
+    def __init__(self, sym, p):
+        self.sym, self.p = sym, p
+
+    def Set(self, v):
+        self.sym.doc.edit()
+        need(self.p.formula is None, "The parameter is read-only.")
+        self.sym.type.vals[self.p.name] = v
+
+
 class FamilySymbol(Element):
     has = ("SYMBOL_NAME_PARAM",)
     IsActive = False
+
+    def Duplicate(self, name):
+        s = FamilySymbol(self.doc)
+        s.sub, s.wpb, s.own["SYMBOL_NAME_PARAM"] = self.sub, self.wpb, name
+        s.type = FamilyType(self.sub.fm, name)
+        s.type.vals.update(self.type.vals)
+        return s
+
+    def LookupParameter(self, name):
+        p = self.sub.fm.params.get(name)
+        return TypeParam(self, p) if p is not None and not p.inst else None
 
     def Activate(self):
         self.doc.edit()
@@ -954,8 +1080,8 @@ class Create(object):
         check_loops(profile, sk.plane)
         need(end > 0, "no thickness")
         f = Extrusion(self.doc)
-        f.plane, f.profile, f.own["EXTRUSION_END_PARAM"] = sk.plane, profile, end
-        pts = [c.a for c in profile[0]]
+        f.plane, f.profile, f.own["EXTRUSION_END_PARAM"], f.own["EXTRUSION_START_PARAM"] = sk.plane, profile, end, 0.0
+        pts = [c.center if getattr(c, "full", False) else c.a for c in profile[0]]
         f.center = XYZ(sum(p.X for p in pts) / len(pts), sum(p.Y for p in pts) / len(pts),
                        sum(p.Z for p in pts) / len(pts))
         return f
@@ -1020,6 +1146,21 @@ class Create(object):
              and abs(arc.a.Y) < EPS, "the arc doesn't span the references")
         return Dimension(self.doc, "angle", r2.owner, a)
 
+    def _round(self, view, ref, spot, share):
+        need(ref is not None and ref.kind == "arc" and ref.full, "One of the conditions for the inputs was not satisfied")
+        arc = ref.owner.profile[0][0]
+        need(abs(abs(view.ViewDirection.DotProduct(ref.owner.plane.Normal)) - 1) < EPS, "the view can't show this circle")
+        need(abs((spot - arc.center).GetLength() - arc.radius) < EPS, "the point is not on the circle")
+        return RoundDimension(self.doc, ref.owner, share)
+
+    def NewRadialDimension(self, view, ref, spot):
+        need("radial" not in BROKEN, "One of the conditions for the inputs was not satisfied")
+        return self._round(view, ref, spot, 1)
+
+    def NewDiameterDimension(self, view, ref, spot):
+        need("diametric" not in BROKEN, "One of the conditions for the inputs was not satisfied")
+        return self._round(view, ref, spot, 2)
+
     def NewLinearDimension(self, view, line, refs):
         need("lineardim" not in BROKEN or refs[1].kind == "plane", "invalid reference")
         need(refs[0].kind == "plane" and refs[1].kind in ("inst", "plane", "line"), "invalid reference")
@@ -1030,6 +1171,7 @@ class Create(object):
         need(refs[1].kind != "line" or "linehandle" not in BROKEN, "invalid reference")
         a, b = refs[0].owner, refs[1].owner
         axis = across(a.Normal)
+        need(axis != "Y" or refs[1].kind != "inst" or "ydim" not in BROKEN, "invalid reference")
         need(axis == "Z" and "zdim" not in BROKEN or abs(view.ViewDirection.Z) > 0.5, "the view can't show this distance")
         need(axis != "Z" or abs(view.ViewDirection.Z) < 0.5, "the view can't show this distance")
         need(abs(getattr(line.b - line.a, axis)) > EPS and (line.b - line.a).GetLength() - abs(getattr(line.b - line.a, axis)) < EPS,
@@ -1057,6 +1199,17 @@ class Create(object):
             a.owner.ends[a.index] = a.owner.ends.get(a.index, ()) + (b.owner,)
         elif a.kind == "end" and b.kind == "inst":
             b.owner.pinned = True
+        elif a.kind == "plane" and b.kind == "face":
+            need("facealign" not in BROKEN, "The references are not geometrically aligned")
+            need(b.owner.boxed() and b.index > 1 and not b.path, "The references are not geometrically aligned")
+            o, n = b.owner.faces(self.doc.values())[b.index]
+            need(abs(abs(n.DotProduct(a.owner.Normal)) - 1) < EPS and abs((o - a.owner.now()).DotProduct(n)) < 1e-5,
+                 "The references are not geometrically aligned")
+            need(abs(view.ViewDirection.DotProduct(n)) < EPS, "the view can't show this side")
+            b.owner.sides[b.index - 2] = a.owner
+        elif a.kind == "plane" and b.kind == "inst" and b.which == "CenterFrontBack":
+            need("ydim" not in BROKEN and abs(b.owner.loc.Y - a.owner.o.Y) < EPS, "not aligned")
+            b.owner.plane_y = a.owner
         elif a.kind == "plane" and b.kind == "inst" and b.which == "CenterLeftRight":
             need(abs(b.owner.loc.X - a.owner.o.X) < EPS, "not aligned")
             b.owner.plane = a.owner
@@ -1158,6 +1311,9 @@ class Document(object):
         if "stubborn" in BROKEN and isinstance(self.els[eid.Value], Leftover) and not self.els[eid.Value].inside:
             FAILURES.append(Message(u"can't be deleted", FailureSeverity.Error))
         gone = self.els.pop(eid.Value)
+        if isinstance(gone, ReferencePlane):
+            for f in self.of(Extrusion):
+                f.sides = dict((i, p) for i, p in f.sides.items() if p is not gone)
         for e in self.els.values():          # the distances measured from it, and what was locked to it, go too
             for axis in [k for k, d in getattr(e, "dims", {}).items() if d[0] is gone]:
                 del e.dims[axis]
@@ -1318,8 +1474,8 @@ class _FailureOptions(object):
 
 def copy(state):
     out = dict(state)
-    for k in ("own", "driven", "dims", "ends"):
-        if k in out:
+    for k in ("own", "driven", "dims", "ends", "sides"):
+        if isinstance(out.get(k), dict):
             out[k] = dict(out[k])
     return out
 

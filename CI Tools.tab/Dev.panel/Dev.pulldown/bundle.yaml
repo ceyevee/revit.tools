@@ -1,5 +1,5 @@
 title: Dev
-tooltip: Developer tools for building and testing CI Tools (Swap Valve Test, Inventory, Snapshot, UI Preview, P-Trap Builder, Disposal Builder). Not for everyday work.
+tooltip: Developer tools for building and testing CI Tools (Swap Valve Test, Inventory, Snapshot, UI Preview, P-Trap Builder, Disposal Builder, Shower Builder). Not for everyday work.
 layout:
   - Swap Valve Test
   - Inventory
@@ -7,3 +7,4 @@ layout:
   - UI Preview
   - P-Trap Builder
   - Disposal Builder
+  - Shower Builder
